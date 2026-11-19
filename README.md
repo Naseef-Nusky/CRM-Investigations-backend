@@ -1,20 +1,24 @@
-# CRM Investigations Backend
+# Bespoke Investigation CRM — Backend
 
-Node.js + Express API for CRM Investigations.
+Node.js + Express + Prisma (SQLite locally, Postgres-ready).
 
 ## Setup
 
 ```bash
 npm install
 cp .env.example .env
-```
-
-## Run
-
-```bash
+npm run db:setup
 npm run dev
 ```
 
-API runs on `http://localhost:5000`
+API: http://localhost:5001
 
-Health check: `GET /api/health`
+## Scripts
+
+- `npm run dev` — nodemon
+- `npm run db:setup` — generate client, push schema, seed
+- `npm run db:seed` — re-seed users/services
+
+## Seed accounts
+
+See root README. Change passwords before production.

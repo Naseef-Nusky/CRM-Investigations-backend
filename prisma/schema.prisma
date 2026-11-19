@@ -1,0 +1,434 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  SUPER_ADMIN
+  MANAGEMENT
+  OFFICE_ADMIN
+  ACCOUNTS
+  INVESTIGATOR
+}
+
+enum CallDirection {
+  INCOMING
+  OUTGOING
+}
+
+enum ContactOrigin {
+  CLIENT_TELEPHONE
+  CLIENT_EMAIL
+  BUSINESS_TELEPHONE
+  BUSINESS_EMAIL
+}
+
+enum CallOutcome {
+  NEW_ENQUIRY
+  QUOTATION_DISCUSSED
+  SERVICE_AGREED
+  PAYMENT_DISCUSSED
+  PAYMENT_CONFIRMED
+  AWAITING_CLIENT_DECISION
+  SERVICE_DECLINED
+  FOLLOW_UP_REQUIRED
+  INVESTIGATION_UPDATE
+  GENERAL_ENQUIRY
+  NO_ANSWER
+  VOICEMAIL_LEFT
+}
+
+enum EnquiryStatus {
+  OPEN
+  QUOTED
+  ACCEPTED
+  DECLINED
+  CLOSED
+}
+
+enum ServiceDecision {
+  DISCUSSED
+  QUOTED
+  ACCEPTED
+  DECLINED
+}
+
+enum CaseStatus {
+  NEW_ENQUIRY
+  QUOTED
+  AWAITING_PAYMENT
+  AWAITING_DOCUMENTS
+  UNDER_VERIFICATION
+  READY_FOR_ALLOCATION
+  ASSIGNED
+  IN_PROGRESS
+  AWAITING_REPORT
+  MANAGEMENT_REVIEW
+  AMENDMENTS_REQUIRED
+  REPORT_APPROVED
+  REPORT_SENT
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  AWAITING_PAYMENT
+  PAYMENT_RECEIVED
+  PART_PAYMENT
+  OUTSTANDING_BALANCE
+  REFUND
+  CANCELLED
+}
+
+enum ChecklistStatus {
+  OUTSTANDING
+  RECEIVED
+  UNDER_REVIEW
+  VERIFIED
+  NOT_APPLICABLE
+}
+
+enum ReportStatus {
+  DRAFT
+  SUBMITTED
+  AMENDMENTS_REQUIRED
+  APPROVED
+  SENT
+}
+
+model User {
+  id                   String    @id @default(cuid())
+  email                String    @unique
+  passwordHash         String
+  firstName            String
+  lastName             String
+  phone                String?
+  role                 Role
+  isActive             Boolean   @default(true)
+  failedLoginAttempts  Int       @default(0)
+  lockedUntil          DateTime?
+  twoFactorEnabled     Boolean   @default(false)
+  twoFactorSecret      String?
+  lastLoginAt          DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  ownedClients         Client[]           @relation("ClientOwner")
+  callLogs             CallLog[]          @relation("CallHandler")
+  refreshTokens        RefreshToken[]
+  auditLogs            AuditLog[]
+  assignedInvestigations Investigation[]  @relation("AssignedInvestigator")
+  investigatorProfile  InvestigatorProfile?
+  recordedPayments     Payment[]
+  reminders            Reminder[]
+  enquiriesHandled     Enquiry[]          @relation("EnquiryHandler")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+}
+
+model InvestigatorProfile {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  areasCovered String?
+  specialities String?
+  availability String?
+  notes        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Client {
+  id                String   @id @default(cuid())
+  fullName          String
+  addressLine1      String?
+  addressLine2      String?
+  city              String?
+  postcode          String?
+  country           String?  @default("United Kingdom")
+  telephone         String?
+  email             String?
+  initialContactAt  DateTime @default(now())
+  enquirySource     String?
+  notes             String?
+  ownerId           String?
+  owner             User?    @relation("ClientOwner", fields: [ownerId], references: [id])
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  investigations    Investigation[]
+  callLogs          CallLog[]
+  emailLogs         EmailLog[]
+  enquiries         Enquiry[]
+  payments          Payment[]
+  invoices          Invoice[]
+  documents         Document[]
+  serviceDiscussions ServiceDiscussion[]
+  reminders         Reminder[]
+}
+
+model Service {
+  id              String   @id @default(cuid())
+  name            String   @unique
+  description     String?
+  standardPrice   Float?
+  isActive        Boolean  @default(true)
+  requiredForms   String?
+  requiredInfo    String?
+  specialities    String?
+  reportTemplate  String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  investigations  Investigation[]
+  discussions     ServiceDiscussion[]
+  enquiries       Enquiry[]
+  quotations      Quotation[]
+}
+
+model Enquiry {
+  id            String        @id @default(cuid())
+  clientId      String
+  client        Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  serviceId     String?
+  service       Service?      @relation(fields: [serviceId], references: [id])
+  handlerId     String?
+  handler       User?         @relation("EnquiryHandler", fields: [handlerId], references: [id])
+  summary       String
+  status        EnquiryStatus @default(OPEN)
+  source        ContactOrigin?
+  notes         String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  discussions   ServiceDiscussion[]
+  quotations    Quotation[]
+}
+
+model ServiceDiscussion {
+  id         String          @id @default(cuid())
+  clientId   String
+  client     Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  enquiryId  String?
+  enquiry    Enquiry?        @relation(fields: [enquiryId], references: [id])
+  serviceId  String
+  service    Service         @relation(fields: [serviceId], references: [id])
+  decision   ServiceDecision @default(DISCUSSED)
+  quotedPrice Float?
+  agreedPrice Float?
+  notes      String?
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+}
+
+model Quotation {
+  id             String   @id @default(cuid())
+  enquiryId      String?
+  enquiry        Enquiry? @relation(fields: [enquiryId], references: [id])
+  serviceId      String
+  service        Service  @relation(fields: [serviceId], references: [id])
+  amount         Float
+  details        String?
+  status         String   @default("ISSUED")
+  followUpAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model Investigation {
+  id                     String     @id @default(cuid())
+  reference              String     @unique
+  clientId               String
+  client                 Client     @relation(fields: [clientId], references: [id])
+  serviceId              String?
+  service                Service?   @relation(fields: [serviceId], references: [id])
+  status                 CaseStatus @default(NEW_ENQUIRY)
+  quotedPrice            Float?
+  agreedPrice            Float?
+  assignedInvestigatorId String?
+  assignedInvestigator   User?      @relation("AssignedInvestigator", fields: [assignedInvestigatorId], references: [id])
+  startDate              DateTime?
+  expectedCompletionDate DateTime?
+  completionDate         DateTime?
+  instructions           String?
+  managementNotes        String?
+  allocationException    String?
+  createdAt              DateTime   @default(now())
+  updatedAt              DateTime   @updatedAt
+
+  callLogs      CallLog[]
+  emailLogs     EmailLog[]
+  payments      Payment[]
+  invoices      Invoice[]
+  documents     Document[]
+  checklist     ChecklistItem[]
+  evidence      Evidence[]
+  reports       Report[]
+  reminders     Reminder[]
+}
+
+model CallLog {
+  id               String         @id @default(cuid())
+  direction        CallDirection
+  contactedAt      DateTime       @default(now())
+  handlerId        String
+  handler          User           @relation("CallHandler", fields: [handlerId], references: [id])
+  telephone        String?
+  personSpokenTo   String?
+  clientId         String?
+  client           Client?        @relation(fields: [clientId], references: [id])
+  investigationId  String?
+  investigation    Investigation? @relation(fields: [investigationId], references: [id])
+  purpose          String?
+  servicesDiscussed String?
+  quotationDetails String?
+  clientDecision   String?
+  notes            String?
+  actionsAgreed    String?
+  followUpAt       DateTime?
+  outcome          CallOutcome
+  contactOrigin    ContactOrigin?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+}
+
+model EmailLog {
+  id              String         @id @default(cuid())
+  direction       String
+  subject         String
+  body            String?
+  recipient       String?
+  sender          String?
+  clientId        String?
+  client          Client?        @relation(fields: [clientId], references: [id])
+  investigationId String?
+  investigation   Investigation? @relation(fields: [investigationId], references: [id])
+  templateKey     String?
+  sentAt          DateTime       @default(now())
+  createdAt       DateTime       @default(now())
+}
+
+model Payment {
+  id                String        @id @default(cuid())
+  clientId          String
+  client            Client        @relation(fields: [clientId], references: [id])
+  investigationId   String?
+  investigation     Investigation? @relation(fields: [investigationId], references: [id])
+  amount            Float
+  receivedAt        DateTime      @default(now())
+  method            String?
+  terminalReference String?
+  recordedById      String?
+  recordedBy        User?         @relation(fields: [recordedById], references: [id])
+  status            PaymentStatus @default(PAYMENT_RECEIVED)
+  notes             String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+}
+
+model Invoice {
+  id              String         @id @default(cuid())
+  invoiceNumber   String         @unique
+  clientId        String
+  client          Client         @relation(fields: [clientId], references: [id])
+  investigationId String?
+  investigation   Investigation? @relation(fields: [investigationId], references: [id])
+  amount          Float
+  paymentStatus   PaymentStatus  @default(AWAITING_PAYMENT)
+  paymentDate     DateTime?
+  pdfPath         String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+}
+
+model Document {
+  id              String         @id @default(cuid())
+  clientId        String?
+  client          Client?        @relation(fields: [clientId], references: [id])
+  investigationId String?
+  investigation   Investigation? @relation(fields: [investigationId], references: [id])
+  title           String
+  category        String?
+  filePath        String
+  mimeType        String?
+  uploadedById    String?
+  createdAt       DateTime       @default(now())
+}
+
+model ChecklistItem {
+  id              String          @id @default(cuid())
+  investigationId String
+  investigation   Investigation   @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  label           String
+  status          ChecklistStatus @default(OUTSTANDING)
+  isMandatory     Boolean         @default(true)
+  updatedAt       DateTime        @updatedAt
+  createdAt       DateTime        @default(now())
+}
+
+model Evidence {
+  id              String         @id @default(cuid())
+  investigationId String
+  investigation   Investigation  @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  title           String
+  filePath        String
+  mimeType        String?
+  notes           String?
+  uploadedById    String?
+  createdAt       DateTime       @default(now())
+}
+
+model Report {
+  id              String       @id @default(cuid())
+  investigationId String
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  version         Int          @default(1)
+  content         String?
+  status          ReportStatus @default(DRAFT)
+  managementComments String?
+  pdfPath         String?
+  submittedAt     DateTime?
+  approvedAt      DateTime?
+  sentAt          DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+}
+
+model Reminder {
+  id              String         @id @default(cuid())
+  userId          String
+  user            User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientId        String?
+  client          Client?        @relation(fields: [clientId], references: [id])
+  investigationId String?
+  investigation   Investigation? @relation(fields: [investigationId], references: [id])
+  title           String
+  dueAt           DateTime
+  completedAt     DateTime?
+  createdAt       DateTime       @default(now())
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String
+  entityType String?
+  entityId   String?
+  ipAddress  String?
+  userAgent  String?
+  metadata   String?
+  createdAt  DateTime @default(now())
+}

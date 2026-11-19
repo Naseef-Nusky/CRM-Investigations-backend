@@ -3,3 +3,7 @@ node_modules/
 .DS_Store
 *.log
 npm-debug.log*
+prisma/dev.db
+prisma/dev.db-journal
+/src/generated/prisma
+uploads/
