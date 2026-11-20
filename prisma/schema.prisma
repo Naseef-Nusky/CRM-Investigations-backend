@@ -126,6 +126,7 @@ model User {
   recordedPayments     Payment[]
   reminders            Reminder[]
   enquiriesHandled     Enquiry[]          @relation("EnquiryHandler")
+  progressNotes        ProgressNote[]     @relation("ProgressAuthor")
 }
 
 model RefreshToken {
@@ -277,6 +278,7 @@ model Investigation {
   evidence      Evidence[]
   reports       Report[]
   reminders     Reminder[]
+  progressNotes ProgressNote[]
 }
 
 model CallLog {
@@ -364,6 +366,7 @@ model Document {
   filePath        String
   mimeType        String?
   uploadedById    String?
+  externalId      String?        @unique
   createdAt       DateTime       @default(now())
 }
 
@@ -431,4 +434,37 @@ model AuditLog {
   userAgent  String?
   metadata   String?
   createdAt  DateTime @default(now())
+}
+
+model ProgressNote {
+  id              String        @id @default(cuid())
+  investigationId String
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  authorId        String?
+  author          User?         @relation("ProgressAuthor", fields: [authorId], references: [id])
+  content         String
+  notedAt         DateTime      @default(now())
+  createdAt       DateTime      @default(now())
+}
+
+model EmailTemplate {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  name      String
+  subject   String
+  body      String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model CognitoFormConfig {
+  id        String   @id @default(cuid())
+  name      String
+  formKey   String   @unique
+  formUrl   String
+  serviceId String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }

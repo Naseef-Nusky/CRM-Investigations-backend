@@ -29,6 +29,7 @@ async function authenticate(req, res, next) {
         role: true,
         isActive: true,
         phone: true,
+        twoFactorEnabled: true,
       },
     })
 

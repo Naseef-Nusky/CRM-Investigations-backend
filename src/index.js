@@ -12,6 +12,20 @@ const clientRoutes = require('./routes/clientRoutes')
 const callRoutes = require('./routes/callRoutes')
 const enquiryRoutes = require('./routes/enquiryRoutes')
 const dashboardRoutes = require('./routes/dashboardRoutes')
+const serviceRoutes = require('./routes/serviceRoutes')
+const discussionRoutes = require('./routes/discussionRoutes')
+const quotationRoutes = require('./routes/quotationRoutes')
+const paymentRoutes = require('./routes/paymentRoutes')
+const invoiceRoutes = require('./routes/invoiceRoutes')
+const investigationRoutes = require('./routes/investigationRoutes')
+const documentRoutes = require('./routes/documentRoutes')
+const reportRoutes = require('./routes/reportRoutes')
+const emailRoutes = require('./routes/emailRoutes')
+const emailTemplateRoutes = require('./routes/emailTemplateRoutes')
+const cognitoRoutes = require('./routes/cognitoRoutes')
+const investigatorRoutes = require('./routes/investigatorRoutes')
+const reminderRoutes = require('./routes/reminderRoutes')
+const financeRoutes = require('./routes/financeRoutes')
 
 const app = express()
 const PORT = process.env.PORT || 5001
@@ -34,7 +48,7 @@ app.use(
     credentials: true,
   })
 )
-app.use(express.json({ limit: '1mb' }))
+app.use(express.json({ limit: '10mb' }))
 app.use(cookieParser())
 
 app.use(
@@ -51,7 +65,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     message: 'Bespoke Investigation CRM API is running',
-    phase: 1,
+    phase: '1-9',
   })
 })
 
@@ -60,6 +74,23 @@ app.use('/api/clients', clientRoutes)
 app.use('/api/calls', callRoutes)
 app.use('/api/enquiries', enquiryRoutes)
 app.use('/api/dashboard', dashboardRoutes)
+app.use('/api/services', serviceRoutes)
+app.use('/api/discussions', discussionRoutes)
+app.use('/api/quotations', quotationRoutes)
+app.use('/api/payments', paymentRoutes)
+app.use('/api/invoices', invoiceRoutes)
+app.use('/api/investigations', investigationRoutes)
+app.use('/api/documents', documentRoutes)
+app.use('/api/reports', reportRoutes)
+app.use('/api/emails', emailRoutes)
+app.use('/api/email-templates', emailTemplateRoutes)
+app.use('/api/cognito', cognitoRoutes)
+app.use('/api/investigators', investigatorRoutes)
+app.use('/api/reminders', reminderRoutes)
+app.use('/api/finance', financeRoutes)
+
+// NOTE: uploads/ is intentionally NOT served statically. Files (documents, evidence,
+// invoices, reports) are only available through authenticated download endpoints.
 
 app.use(notFound)
 app.use(errorHandler)

@@ -1,4 +1,6 @@
 const prisma = require('../lib/prisma')
+const { revenueSnapshot, outstandingInvoiceStats } = require('../lib/revenue')
+const { ACTIVE_CASE_STATUSES } = require('../lib/caseStatus')
 
 async function getDashboard(req, res, next) {
   try {
@@ -75,6 +77,58 @@ async function getDashboard(req, res, next) {
       },
     })
 
+    const [
+      quotationGroups,
+      caseGroups,
+      revenue,
+      outstandingInvoices,
+      pendingPayments,
+      workloadGroups,
+      investigators,
+      myReminders,
+    ] = await Promise.all([
+      prisma.quotation.groupBy({ by: ['status'], _count: { _all: true } }),
+      prisma.investigation.groupBy({ by: ['status'], _count: { _all: true } }),
+      revenueSnapshot(),
+      outstandingInvoiceStats(),
+      prisma.payment.count({ where: { status: { in: ['AWAITING_PAYMENT', 'OUTSTANDING_BALANCE'] } } }),
+      prisma.investigation.groupBy({
+        by: ['assignedInvestigatorId'],
+        where: { assignedInvestigatorId: { not: null }, status: { in: ACTIVE_CASE_STATUSES } },
+        _count: { _all: true },
+      }),
+      prisma.user.findMany({
+        where: { role: 'INVESTIGATOR', isActive: true },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          investigatorProfile: { select: { availability: true } },
+        },
+        orderBy: { firstName: 'asc' },
+      }),
+      prisma.reminder.count({
+        where: { userId: req.user.id, completedAt: null, dueAt: { lte: now } },
+      }),
+    ])
+
+    const quotations = { ISSUED: 0, ACCEPTED: 0, DECLINED: 0, EXPIRED: 0 }
+    for (const g of quotationGroups) quotations[g.status] = g._count._all
+    quotations.total = Object.values(quotations).reduce((a, b) => a + b, 0)
+
+    const caseStatusCounts = {}
+    for (const g of caseGroups) caseStatusCounts[g.status] = g._count._all
+
+    const workloadMap = Object.fromEntries(
+      workloadGroups.map((g) => [g.assignedInvestigatorId, g._count._all])
+    )
+    const investigatorWorkload = investigators.map((u) => ({
+      id: u.id,
+      name: `${u.firstName} ${u.lastName}`,
+      availability: u.investigatorProfile?.availability || null,
+      activeCases: workloadMap[u.id] || 0,
+    }))
+
     res.json({
       success: true,
       data: {
@@ -83,7 +137,21 @@ async function getDashboard(req, res, next) {
           openEnquiries,
           callsToday,
           outstandingCallbacks,
+          dueReminders: myReminders,
+          readyForAllocation: caseStatusCounts.READY_FOR_ALLOCATION || 0,
+          awaitingManagementReview: caseStatusCounts.MANAGEMENT_REVIEW || 0,
         },
+        quotations,
+        payments: {
+          revenueToday: revenue.today.total,
+          revenueWeek: revenue.week.total,
+          revenueMonth: revenue.month.total,
+          paymentsToday: revenue.today.count,
+          outstandingInvoices,
+          pendingPayments,
+        },
+        caseStatusCounts,
+        investigatorWorkload,
         recentCalls,
         recentClients,
         callbacks,

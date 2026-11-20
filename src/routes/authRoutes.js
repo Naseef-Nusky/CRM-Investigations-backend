@@ -1,6 +1,7 @@
 const express = require('express')
 const rateLimit = require('express-rate-limit')
 const authController = require('../controllers/authController')
+const twoFactorController = require('../controllers/twoFactorController')
 const { validate } = require('../middleware/validate')
 const {
   loginSchema,
@@ -29,6 +30,10 @@ router.post('/login', loginLimiter, validate(loginSchema), authController.login)
 router.post('/refresh', authController.refresh)
 router.post('/logout', authController.logout)
 router.get('/me', authenticate, authController.me)
+
+router.post('/2fa/setup', authenticate, twoFactorController.setup)
+router.post('/2fa/enable', authenticate, twoFactorController.enable)
+router.post('/2fa/disable', authenticate, twoFactorController.disable)
 
 router.get(
   '/users',

@@ -34,7 +34,38 @@ function errorHandler(err, req, res, next) {
     return res.status(409).json({
       success: false,
       message: err.message || 'Conflict',
+      details: err.details,
     })
+  }
+
+  if (err.name === 'MulterError') {
+    return res.status(400).json({
+      success: false,
+      message: err.code === 'LIMIT_FILE_SIZE' ? 'File is too large' : err.message,
+    })
+  }
+
+  if (err.code === 'P2002') {
+    return res.status(409).json({
+      success: false,
+      message: 'A record with these unique values already exists',
+    })
+  }
+
+  if (err.code === 'P2025') {
+    return res.status(404).json({ success: false, message: 'Record not found' })
+  }
+
+  if (err.code === 'P2003') {
+    return res.status(409).json({
+      success: false,
+      message: 'This record is referenced by other records',
+    })
+  }
+
+  // Deliberate client errors (400, 404, ...) thrown via httpError keep their message.
+  if (err.status && err.status >= 400 && err.status < 500) {
+    return res.status(err.status).json({ success: false, message: err.message, details: err.details })
   }
 
   console.error(err)

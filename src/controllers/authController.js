@@ -30,6 +30,7 @@ function publicUser(user) {
     role: user.role,
     phone: user.phone,
     isActive: user.isActive,
+    twoFactorEnabled: Boolean(user.twoFactorEnabled),
   }
 }
 
@@ -72,6 +73,25 @@ async function login(req, res, next) {
         req,
       })
       return res.status(401).json({ success: false, message: 'Invalid email or password' })
+    }
+
+    if (user.twoFactorEnabled) {
+      const { verifyUserTotp } = require('./twoFactorController')
+      if (!req.body.totpCode) {
+        return res.status(401).json({
+          success: false,
+          message: 'Two-factor authentication code required',
+          requires2FA: true,
+        })
+      }
+      if (!verifyUserTotp(user, req.body.totpCode)) {
+        await writeAudit({ userId: user.id, action: 'LOGIN_2FA_FAILED', req })
+        return res.status(401).json({
+          success: false,
+          message: 'Invalid two-factor authentication code',
+          requires2FA: true,
+        })
+      }
     }
 
     await prisma.user.update({
