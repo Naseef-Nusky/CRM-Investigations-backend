@@ -247,32 +247,113 @@ async function listServices(req, res, next) {
 
 async function investigatorDashboard(req, res, next) {
   try {
+    const now = new Date()
+    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
+    const threeDaysAhead = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000)
+
     const investigations = await prisma.investigation.findMany({
       where: { assignedInvestigatorId: req.user.id },
       include: {
         client: { select: { id: true, fullName: true } },
         service: { select: { id: true, name: true } },
+        progressNotes: {
+          select: { id: true, notedAt: true },
+          orderBy: { notedAt: 'desc' },
+          take: 1,
+        },
+        reports: {
+          select: { id: true, status: true, version: true },
+          orderBy: { version: 'desc' },
+          take: 1,
+        },
       },
       orderBy: { updatedAt: 'desc' },
     })
 
+    function needsInstructions(inv) {
+      if (!inv.instructionsUpdatedAt) return false
+      if (!inv.instructionsAcknowledgedAt) return true
+      return new Date(inv.instructionsUpdatedAt) > new Date(inv.instructionsAcknowledgedAt)
+    }
+
+    function isNewlyAssigned(inv) {
+      if (inv.status === 'ASSIGNED') return true
+      const assignedAt = inv.assignedAt || inv.startDate
+      return Boolean(assignedAt && new Date(assignedAt) >= sevenDaysAgo && inv.status === 'ASSIGNED')
+    }
+
+    function needsProgressUpdate(inv) {
+      if (!['ASSIGNED', 'IN_PROGRESS'].includes(inv.status)) return false
+      const lastNote = inv.progressNotes?.[0]?.notedAt
+      const stale = !lastNote || new Date(lastNote) < sevenDaysAgo
+      const dueSoon =
+        inv.expectedCompletionDate &&
+        new Date(inv.expectedCompletionDate) <= threeDaysAhead &&
+        inv.status !== 'COMPLETED'
+      return stale || dueSoon
+    }
+
+    function awaitingReportSubmission(inv) {
+      if (['AWAITING_REPORT', 'AMENDMENTS_REQUIRED'].includes(inv.status)) return true
+      const latest = inv.reports?.[0]
+      return Boolean(latest && ['DRAFT', 'AMENDMENTS_REQUIRED'].includes(latest.status))
+    }
+
+    const buckets = {
+      newlyAssigned: investigations.filter(isNewlyAssigned),
+      active: investigations.filter((i) => ['ASSIGNED', 'IN_PROGRESS'].includes(i.status)),
+      awaitingInstructions: investigations.filter(needsInstructions),
+      outstandingProgress: investigations.filter(needsProgressUpdate),
+      awaitingReport: investigations.filter(awaitingReportSubmission),
+      completed: investigations.filter((i) =>
+        ['COMPLETED', 'REPORT_SENT', 'REPORT_APPROVED'].includes(i.status)
+      ),
+    }
+
     const stats = {
       assigned: investigations.length,
-      active: investigations.filter((i) =>
-        ['ASSIGNED', 'IN_PROGRESS'].includes(i.status)
-      ).length,
-      awaitingReport: investigations.filter((i) =>
-        ['AWAITING_REPORT', 'AMENDMENTS_REQUIRED'].includes(i.status)
-      ).length,
-      completed: investigations.filter((i) => i.status === 'COMPLETED').length,
+      newlyAssigned: buckets.newlyAssigned.length,
+      active: buckets.active.length,
+      awaitingInstructions: buckets.awaitingInstructions.length,
+      outstandingProgress: buckets.outstandingProgress.length,
+      awaitingReport: buckets.awaitingReport.length,
+      completed: buckets.completed.length,
     }
+
+    const unreadNotifications = await prisma.notification.count({
+      where: { userId: req.user.id, readAt: null },
+    })
 
     res.json({
       success: true,
-      data: { stats, investigations },
+      data: {
+        stats,
+        buckets: {
+          newlyAssigned: buckets.newlyAssigned.map(stripProgress),
+          awaitingInstructions: buckets.awaitingInstructions.map(stripProgress),
+          outstandingProgress: buckets.outstandingProgress.map(stripProgress),
+          awaitingReport: buckets.awaitingReport.map(stripProgress),
+          completed: buckets.completed.map(stripProgress),
+        },
+        investigations: investigations.map(stripProgress),
+        unreadNotifications,
+      },
     })
   } catch (err) {
     next(err)
+  }
+}
+
+function stripProgress(inv) {
+  const { progressNotes, reports, ...rest } = inv
+  return {
+    ...rest,
+    lastProgressAt: progressNotes?.[0]?.notedAt || null,
+    latestReportStatus: reports?.[0]?.status || null,
+    needsInstructions:
+      inv.instructionsUpdatedAt &&
+      (!inv.instructionsAcknowledgedAt ||
+        new Date(inv.instructionsUpdatedAt) > new Date(inv.instructionsAcknowledgedAt)),
   }
 }
 

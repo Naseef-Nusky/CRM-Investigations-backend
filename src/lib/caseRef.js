@@ -1,8 +1,11 @@
 const prisma = require('./prisma')
 
-async function nextSequence(model, field, prefix) {
+async function nextSequence(model, field, prefix, organizationId) {
   const latest = await prisma[model].findFirst({
-    where: { [field]: { startsWith: prefix } },
+    where: {
+      organizationId,
+      [field]: { startsWith: prefix },
+    },
     orderBy: { [field]: 'desc' },
     select: { [field]: true },
   })
@@ -10,17 +13,15 @@ async function nextSequence(model, field, prefix) {
   return (Number.isNaN(last) ? 0 : last) + 1
 }
 
-// INV-YYYY-0001
-async function nextInvestigationReference(date = new Date()) {
+async function nextInvestigationReference(organizationId, date = new Date()) {
   const prefix = `INV-${date.getFullYear()}-`
-  const seq = await nextSequence('investigation', 'reference', prefix)
+  const seq = await nextSequence('investigation', 'reference', prefix, organizationId)
   return `${prefix}${String(seq).padStart(4, '0')}`
 }
 
-// INVCE-YYYY-0001
-async function nextInvoiceNumber(date = new Date()) {
+async function nextInvoiceNumber(organizationId, date = new Date()) {
   const prefix = `INVCE-${date.getFullYear()}-`
-  const seq = await nextSequence('invoice', 'invoiceNumber', prefix)
+  const seq = await nextSequence('invoice', 'invoiceNumber', prefix, organizationId)
   return `${prefix}${String(seq).padStart(4, '0')}`
 }
 

@@ -18,11 +18,15 @@ async function listProgress(req, res) {
 
 async function addProgress(req, res) {
   const investigation = await loadInvestigationForUser(req, req.params.id, scope)
+  const category = ['PROGRESS', 'OBSERVATION', 'FINDING', 'ACTIVITY'].includes(req.body.category)
+    ? req.body.category
+    : 'PROGRESS'
   const note = await prisma.progressNote.create({
     data: {
       investigationId: investigation.id,
       authorId: req.user.id,
       content: req.body.content,
+      category,
       notedAt: toDate(req.body.notedAt) || new Date(),
     },
     include: { author },
@@ -33,7 +37,7 @@ async function addProgress(req, res) {
     entityType: 'Investigation',
     entityId: investigation.id,
     req,
-    metadata: { noteId: note.id },
+    metadata: { noteId: note.id, category },
   })
   res.status(201).json({ success: true, data: { note } })
 }

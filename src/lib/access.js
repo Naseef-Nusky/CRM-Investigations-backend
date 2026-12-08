@@ -12,7 +12,10 @@ function isInvestigator(user) {
 
 // Load an investigation and enforce investigator scoping (own assigned cases only).
 async function loadInvestigationForUser(req, id, options = {}) {
-  const investigation = await prisma.investigation.findUnique({ where: { id }, ...options })
+  const investigation = await prisma.investigation.findFirst({
+    where: { id, organizationId: req.user.organizationId },
+    ...options,
+  })
   if (!investigation) throw httpError(404, 'Investigation not found')
   if (isInvestigator(req.user)) {
     const assigned =

@@ -33,5 +33,11 @@ router.patch('/:id/status', staffOrInvestigator, validate(updateStatusSchema), c
 router.post('/:id/ready', authorize(...STAFF_ROLES), validate(readySchema), c.markReady)
 router.post('/:id/allocate', authorize(...ADMIN_ROLES), validate(allocateSchema), c.allocateInvestigator)
 router.post('/:id/reassign', authorize(...ADMIN_ROLES), validate(reassignSchema), c.reassignInvestigator)
+router.post(
+  '/:id/acknowledge-instructions',
+  staffOrInvestigator,
+  validate(idParamSchema),
+  c.acknowledgeInstructions
+)
 
 module.exports = router

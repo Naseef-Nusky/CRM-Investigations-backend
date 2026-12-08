@@ -13,6 +13,7 @@ enum Role {
   OFFICE_ADMIN
   ACCOUNTS
   INVESTIGATOR
+  PLATFORM_ADMIN
 }
 
 enum CallDirection {
@@ -100,8 +101,48 @@ enum ReportStatus {
   SENT
 }
 
+enum OrgStatus {
+  TRIAL
+  ACTIVE
+  SUSPENDED
+  CANCELLED
+}
+
+model Organization {
+  id           String    @id @default(cuid())
+  name         String
+  slug         String    @unique
+  status       OrgStatus @default(TRIAL)
+  trialEndsAt  DateTime?
+  plan         String    @default("trial")
+  language     String    @default("en-GB")
+  dataRegion   String    @default("UK")
+  isPlatform   Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  users              User[]
+  clients            Client[]
+  services           Service[]
+  enquiries          Enquiry[]
+  discussions        ServiceDiscussion[]
+  quotations         Quotation[]
+  investigations     Investigation[]
+  callLogs           CallLog[]
+  emailLogs          EmailLog[]
+  payments           Payment[]
+  invoices           Invoice[]
+  documents          Document[]
+  reminders          Reminder[]
+  emailTemplates     EmailTemplate[]
+  cognitoForms       CognitoFormConfig[]
+  auditLogs          AuditLog[]
+}
+
 model User {
   id                   String    @id @default(cuid())
+  organizationId       String
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   email                String    @unique
   passwordHash         String
   firstName            String
@@ -127,6 +168,7 @@ model User {
   reminders            Reminder[]
   enquiriesHandled     Enquiry[]          @relation("EnquiryHandler")
   progressNotes        ProgressNote[]     @relation("ProgressAuthor")
+  notifications        Notification[]
 }
 
 model RefreshToken {
@@ -152,6 +194,8 @@ model InvestigatorProfile {
 }
 
 model Client {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id                String   @id @default(cuid())
   fullName          String
   addressLine1      String?
@@ -182,7 +226,9 @@ model Client {
 
 model Service {
   id              String   @id @default(cuid())
-  name            String   @unique
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name            String
   description     String?
   standardPrice   Float?
   isActive        Boolean  @default(true)
@@ -197,9 +243,13 @@ model Service {
   discussions     ServiceDiscussion[]
   enquiries       Enquiry[]
   quotations      Quotation[]
+
+  @@unique([organizationId, name])
 }
 
 model Enquiry {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id            String        @id @default(cuid())
   clientId      String
   client        Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
@@ -219,6 +269,8 @@ model Enquiry {
 }
 
 model ServiceDiscussion {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id         String          @id @default(cuid())
   clientId   String
   client     Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
@@ -235,6 +287,8 @@ model ServiceDiscussion {
 }
 
 model Quotation {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id             String   @id @default(cuid())
   enquiryId      String?
   enquiry        Enquiry? @relation(fields: [enquiryId], references: [id])
@@ -250,7 +304,9 @@ model Quotation {
 
 model Investigation {
   id                     String     @id @default(cuid())
-  reference              String     @unique
+  organizationId         String
+  organization           Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  reference              String
   clientId               String
   client                 Client     @relation(fields: [clientId], references: [id])
   serviceId              String?
@@ -263,7 +319,10 @@ model Investigation {
   startDate              DateTime?
   expectedCompletionDate DateTime?
   completionDate         DateTime?
+  assignedAt             DateTime?
   instructions           String?
+  instructionsUpdatedAt  DateTime?
+  instructionsAcknowledgedAt DateTime?
   managementNotes        String?
   allocationException    String?
   createdAt              DateTime   @default(now())
@@ -279,9 +338,14 @@ model Investigation {
   reports       Report[]
   reminders     Reminder[]
   progressNotes ProgressNote[]
+  notifications Notification[]
+
+  @@unique([organizationId, reference])
 }
 
 model CallLog {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id               String         @id @default(cuid())
   direction        CallDirection
   contactedAt      DateTime       @default(now())
@@ -307,6 +371,8 @@ model CallLog {
 }
 
 model EmailLog {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id              String         @id @default(cuid())
   direction       String
   subject         String
@@ -323,6 +389,8 @@ model EmailLog {
 }
 
 model Payment {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id                String        @id @default(cuid())
   clientId          String
   client            Client        @relation(fields: [clientId], references: [id])
@@ -342,7 +410,9 @@ model Payment {
 
 model Invoice {
   id              String         @id @default(cuid())
-  invoiceNumber   String         @unique
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invoiceNumber   String
   clientId        String
   client          Client         @relation(fields: [clientId], references: [id])
   investigationId String?
@@ -353,9 +423,13 @@ model Invoice {
   pdfPath         String?
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
+
+  @@unique([organizationId, invoiceNumber])
 }
 
 model Document {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id              String         @id @default(cuid())
   clientId        String?
   client          Client?        @relation(fields: [clientId], references: [id])
@@ -410,6 +484,8 @@ model Report {
 }
 
 model Reminder {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id              String         @id @default(cuid())
   userId          String
   user            User           @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -424,6 +500,8 @@ model Reminder {
 }
 
 model AuditLog {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id         String   @id @default(cuid())
   userId     String?
   user       User?    @relation(fields: [userId], references: [id])
@@ -443,28 +521,50 @@ model ProgressNote {
   authorId        String?
   author          User?         @relation("ProgressAuthor", fields: [authorId], references: [id])
   content         String
+  category        String        @default("PROGRESS")
   notedAt         DateTime      @default(now())
   createdAt       DateTime      @default(now())
 }
 
+model Notification {
+  id              String         @id @default(cuid())
+  userId          String
+  user            User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title           String
+  body            String?
+  type            String
+  investigationId String?
+  investigation   Investigation? @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  readAt          DateTime?
+  createdAt       DateTime       @default(now())
+}
+
 model EmailTemplate {
   id        String   @id @default(cuid())
-  key       String   @unique
+  organizationId String
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  key       String
   name      String
   subject   String
   body      String
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, key])
 }
 
 model CognitoFormConfig {
   id        String   @id @default(cuid())
+  organizationId String
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   name      String
-  formKey   String   @unique
+  formKey   String
   formUrl   String
   serviceId String?
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, formKey])
 }

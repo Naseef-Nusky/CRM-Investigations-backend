@@ -1,5 +1,12 @@
 const prisma = require('../lib/prisma')
+const basePrisma = prisma.basePrisma
+const withTenant = prisma.withTenant
 const { verifyAccessToken } = require('../lib/tokens')
+const { trialStatus } = require('../lib/tenant')
+
+function isPlatformUser(user) {
+  return user?.role === 'PLATFORM_ADMIN' || user?.organization?.isPlatform === true
+}
 
 async function authenticate(req, res, next) {
   try {
@@ -19,7 +26,7 @@ async function authenticate(req, res, next) {
       throw err
     }
 
-    const user = await prisma.user.findUnique({
+    const user = await basePrisma.user.findUnique({
       where: { id: payload.sub },
       select: {
         id: true,
@@ -30,6 +37,18 @@ async function authenticate(req, res, next) {
         isActive: true,
         phone: true,
         twoFactorEnabled: true,
+        organizationId: true,
+        organization: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            status: true,
+            trialEndsAt: true,
+            plan: true,
+            isPlatform: true,
+          },
+        },
       },
     })
 
@@ -39,8 +58,17 @@ async function authenticate(req, res, next) {
       throw err
     }
 
+    if (!isPlatformUser(user)) {
+      const trial = trialStatus(user.organization)
+      if (!trial.ok) {
+        const err = new Error(trial.reason)
+        err.status = 403
+        throw err
+      }
+    }
+
     req.user = user
-    next()
+    withTenant(user.organizationId, () => next())
   } catch (err) {
     if (err.name === 'TokenExpiredError' || err.name === 'JsonWebTokenError') {
       err.status = 401
@@ -66,12 +94,28 @@ function authorize(...roles) {
   }
 }
 
+function requirePlatformAdmin(req, res, next) {
+  if (!req.user) {
+    const err = new Error('Authentication required')
+    err.status = 401
+    return next(err)
+  }
+  if (req.user.role !== 'PLATFORM_ADMIN' || !req.user.organization?.isPlatform) {
+    const err = new Error('Platform admin access required')
+    err.status = 403
+    return next(err)
+  }
+  next()
+}
+
 const STAFF_ROLES = ['SUPER_ADMIN', 'MANAGEMENT', 'OFFICE_ADMIN', 'ACCOUNTS']
 const ADMIN_ROLES = ['SUPER_ADMIN', 'MANAGEMENT']
 
 module.exports = {
   authenticate,
   authorize,
+  requirePlatformAdmin,
+  isPlatformUser,
   STAFF_ROLES,
   ADMIN_ROLES,
 }

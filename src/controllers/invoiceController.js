@@ -61,7 +61,7 @@ async function createInvoice(req, res) {
     try {
       invoice = await prisma.invoice.create({
         data: {
-          invoiceNumber: await nextInvoiceNumber(),
+          invoiceNumber: await nextInvoiceNumber(req.user.organizationId),
           clientId,
           investigationId: investigationId || null,
           amount,

@@ -5,6 +5,10 @@ const { createDefaultChecklist, getChecklistReadiness } = require('../lib/checkl
 const { canTransition, TRANSITIONS, PRE_ALLOCATION } = require('../lib/caseStatus')
 const { isInvestigator, loadInvestigationForUser } = require('../lib/access')
 const { httpError, parsePagination, paginationMeta, toDate } = require('../lib/http')
+const {
+  notifyInvestigatorAssigned,
+  notifyFurtherInstructions,
+} = require('../lib/notifications')
 
 const listInclude = {
   client: { select: { id: true, fullName: true } },
@@ -114,7 +118,7 @@ async function createInvestigation(req, res) {
     try {
       investigation = await prisma.investigation.create({
         data: {
-          reference: await nextInvestigationReference(),
+          reference: await nextInvestigationReference(req.user.organizationId),
           clientId: req.body.clientId,
           serviceId: req.body.serviceId || null,
           status: req.body.status || 'NEW_ENQUIRY',
@@ -158,18 +162,30 @@ async function updateInvestigation(req, res) {
   if (req.body.expectedCompletionDate !== undefined) {
     data.expectedCompletionDate = toDate(req.body.expectedCompletionDate)
   }
+  const instructionsChanged =
+    req.body.instructions !== undefined && req.body.instructions !== existing.instructions
+  if (instructionsChanged) {
+    data.instructionsUpdatedAt = new Date()
+    data.instructionsAcknowledgedAt = null
+  }
   const investigation = await prisma.investigation.update({
     where: { id: existing.id },
     data,
     include: listInclude,
   })
+  if (instructionsChanged && investigation.assignedInvestigatorId) {
+    await notifyFurtherInstructions({
+      investigatorId: investigation.assignedInvestigatorId,
+      investigation,
+    })
+  }
   await writeAudit({
     userId: req.user.id,
     action: 'INVESTIGATION_UPDATED',
     entityType: 'Investigation',
     entityId: investigation.id,
     req,
-    metadata: { fields: Object.keys(req.body) },
+    metadata: { fields: Object.keys(req.body), instructionsChanged },
   })
   res.json({ success: true, data: { investigation } })
 }
@@ -260,7 +276,17 @@ async function markReady(req, res) {
 }
 
 async function assertAssignableInvestigator(investigatorId) {
-  const user = await prisma.user.findUnique({ where: { id: investigatorId } })
+  const user = await prisma.user.findUnique({
+    where: { id: investigatorId },
+    select: {
+      id: true,
+      email: true,
+      firstName: true,
+      lastName: true,
+      role: true,
+      isActive: true,
+    },
+  })
   if (!user || user.role !== 'INVESTIGATOR' || !user.isActive) {
     throw httpError(400, 'Investigator not found or inactive')
   }
@@ -284,10 +310,16 @@ async function allocateInvestigator(req, res) {
     throw err
   }
 
+  const now = new Date()
   const data = {
     assignedInvestigatorId: investigator.id,
     status: 'ASSIGNED',
-    startDate: new Date(),
+    startDate: now,
+    assignedAt: now,
+  }
+  if (investigation.instructions) {
+    data.instructionsUpdatedAt = now
+    data.instructionsAcknowledgedAt = null
   }
   if (exception && !readiness.checklistComplete) data.allocationException = exception
   if (req.body.expectedCompletionDate !== undefined) {
@@ -304,6 +336,11 @@ async function allocateInvestigator(req, res) {
     req.user.id,
     `Allocated to ${investigator.firstName} ${investigator.lastName}${req.body.notes ? `: ${req.body.notes}` : ''}`
   )
+  await notifyInvestigatorAssigned({
+    investigator,
+    investigation: updated,
+    reqUserId: req.user.id,
+  })
   await writeAudit({
     userId: req.user.id,
     action: 'INVESTIGATOR_ALLOCATED',
@@ -336,9 +373,16 @@ async function reassignInvestigator(req, res) {
   }
   const investigator = await assertAssignableInvestigator(req.body.investigatorId)
 
+  const now = new Date()
   const updated = await prisma.investigation.update({
     where: { id: investigation.id },
-    data: { assignedInvestigatorId: investigator.id },
+    data: {
+      assignedInvestigatorId: investigator.id,
+      assignedAt: now,
+      ...(investigation.instructions
+        ? { instructionsUpdatedAt: now, instructionsAcknowledgedAt: null }
+        : {}),
+    },
     include: listInclude,
   })
   const prev = investigation.assignedInvestigator
@@ -347,6 +391,11 @@ async function reassignInvestigator(req, res) {
     req.user.id,
     `Reassigned from ${prev.firstName} ${prev.lastName} to ${investigator.firstName} ${investigator.lastName}. Reason: ${req.body.reason}`
   )
+  await notifyInvestigatorAssigned({
+    investigator,
+    investigation: updated,
+    reqUserId: req.user.id,
+  })
   await writeAudit({
     userId: req.user.id,
     action: 'INVESTIGATOR_REASSIGNED',
@@ -362,6 +411,26 @@ async function reassignInvestigator(req, res) {
   res.json({ success: true, data: { investigation: updated } })
 }
 
+async function acknowledgeInstructions(req, res) {
+  const investigation = await loadInvestigationForUser(req, req.params.id)
+  if (!isInvestigator(req.user) && !['SUPER_ADMIN', 'MANAGEMENT'].includes(req.user.role)) {
+    throw httpError(403, 'Only the assigned investigator can acknowledge instructions')
+  }
+  const updated = await prisma.investigation.update({
+    where: { id: investigation.id },
+    data: { instructionsAcknowledgedAt: new Date() },
+    include: listInclude,
+  })
+  await writeAudit({
+    userId: req.user.id,
+    action: 'INSTRUCTIONS_ACKNOWLEDGED',
+    entityType: 'Investigation',
+    entityId: investigation.id,
+    req,
+  })
+  res.json({ success: true, data: { investigation: updated } })
+}
+
 module.exports = {
   listInvestigations,
   getInvestigation,
@@ -371,4 +440,5 @@ module.exports = {
   markReady,
   allocateInvestigator,
   reassignInvestigator,
+  acknowledgeInstructions,
 }

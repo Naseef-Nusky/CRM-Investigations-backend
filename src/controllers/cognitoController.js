@@ -85,12 +85,16 @@ async function listForms(req, res) {
   res.json({ success: true, data: { forms } })
 }
 
-function buildFormUrl(formUrl, reference) {
+function buildFormUrl(formUrl, reference, organizationId) {
   try {
     const url = new URL(formUrl)
     url.searchParams.set('investigationReference', reference)
+    url.searchParams.set('organizationId', organizationId)
     // Cognito Forms entry pre-fill so the reference is carried back in the webhook payload.
-    url.searchParams.set('entry', JSON.stringify({ investigationReference: reference }))
+    url.searchParams.set(
+      'entry',
+      JSON.stringify({ investigationReference: reference, organizationId })
+    )
     return url.toString()
   } catch {
     return formUrl
@@ -98,7 +102,7 @@ function buildFormUrl(formUrl, reference) {
 }
 
 async function sendForms(req, res) {
-  const investigation = await prisma.investigation.findUnique({
+  const investigation = await prisma.investigation.findFirst({
     where: { id: req.body.investigationId },
     include: { client: true, service: true },
   })
@@ -112,7 +116,9 @@ async function sendForms(req, res) {
   if (forms.length === 0) throw httpError(409, 'No active forms configured for this service')
 
   const recipient = req.body.recipient || investigation.client.email
-  const links = forms.map((f) => `- ${f.name}: ${buildFormUrl(f.formUrl, investigation.reference)}`)
+  const links = forms.map((f) =>
+    `- ${f.name}: ${buildFormUrl(f.formUrl, investigation.reference, investigation.organizationId)}`
+  )
   const body = [
     `Dear ${investigation.client.fullName},`,
     '',
@@ -193,6 +199,12 @@ async function webhook(req, res) {
     entry.InvestigationReference
   )
   const formKey = pick(payload.formKey, form.InternalName, form.internalName, form.Name, form.name, entry.formKey)
+  const organizationId = pick(
+    payload.organizationId,
+    entry.organizationId,
+    payload.OrganizationId,
+    entry.OrganizationId
+  )
   const submissionId = pick(
     payload.externalSubmissionId,
     entry.externalSubmissionId,
@@ -211,26 +223,33 @@ async function webhook(req, res) {
     return res.status(202).json({ success: true, matched: false, message: 'No investigation reference in payload' })
   }
 
-  const investigation = await prisma.investigation.findUnique({ where: { reference } })
+  const prismaMod = require('../lib/prisma')
+  const investigation = await prismaMod.basePrisma.investigation.findFirst({
+    where: {
+      reference,
+      ...(organizationId ? { organizationId } : {}),
+    },
+  })
   if (!investigation) {
     await writeAudit({
       action: 'COGNITO_WEBHOOK_UNMATCHED',
       req,
-      metadata: { reason: 'reference not found', reference, formKey, submissionId },
+      metadata: { reason: 'reference not found', reference, organizationId, formKey, submissionId },
     })
     return res.status(202).json({ success: true, matched: false, message: 'Investigation not found' })
   }
 
+  return prismaMod.withTenant(investigation.organizationId, async () => {
   // Duplicate protection (Cognito retries webhooks).
   const externalId = submissionId ? `cognito:${formKey || 'form'}:${submissionId}` : null
   if (externalId) {
-    const dup = await prisma.document.findUnique({ where: { externalId } })
+    const dup = await prisma.document.findFirst({ where: { externalId } })
     if (dup) {
       return res.json({ success: true, matched: true, duplicate: true, documentId: dup.id })
     }
   }
 
-  const config = formKey ? await prisma.cognitoFormConfig.findUnique({ where: { formKey } }) : null
+  const config = formKey ? await prisma.cognitoFormConfig.findFirst({ where: { formKey } }) : null
   const formName = config?.name || form.Name || form.name || formKey || 'Cognito form'
   const category = inferCategory(formKey, formName)
 
@@ -284,6 +303,7 @@ async function webhook(req, res) {
     duplicate: false,
     documentId: document.id,
     checklistUpdated: Boolean(checklistItem),
+  })
   })
 }
 

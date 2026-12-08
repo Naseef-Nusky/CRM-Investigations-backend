@@ -26,6 +26,8 @@ const cognitoRoutes = require('./routes/cognitoRoutes')
 const investigatorRoutes = require('./routes/investigatorRoutes')
 const reminderRoutes = require('./routes/reminderRoutes')
 const financeRoutes = require('./routes/financeRoutes')
+const notificationRoutes = require('./routes/notificationRoutes')
+const platformRoutes = require('./routes/platformRoutes')
 
 const app = express()
 const PORT = process.env.PORT || 5001
@@ -88,6 +90,8 @@ app.use('/api/cognito', cognitoRoutes)
 app.use('/api/investigators', investigatorRoutes)
 app.use('/api/reminders', reminderRoutes)
 app.use('/api/finance', financeRoutes)
+app.use('/api/notifications', notificationRoutes)
+app.use('/api/platform', platformRoutes)
 
 // NOTE: uploads/ is intentionally NOT served statically. Files (documents, evidence,
 // invoices, reports) are only available through authenticated download endpoints.

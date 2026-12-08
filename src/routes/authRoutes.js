@@ -5,6 +5,7 @@ const twoFactorController = require('../controllers/twoFactorController')
 const { validate } = require('../middleware/validate')
 const {
   loginSchema,
+  signupSchema,
   createUserSchema,
 } = require('../validators/authValidators')
 const {
@@ -26,6 +27,7 @@ const loginLimiter = rateLimit({
   },
 })
 
+router.post('/signup', loginLimiter, validate(signupSchema), authController.signup)
 router.post('/login', loginLimiter, validate(loginSchema), authController.login)
 router.post('/refresh', authController.refresh)
 router.post('/logout', authController.logout)

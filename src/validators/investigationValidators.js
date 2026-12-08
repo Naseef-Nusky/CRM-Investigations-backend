@@ -77,6 +77,7 @@ const progressCreateSchema = z.object({
   body: z.object({
     content: z.string().min(1).max(10000),
     notedAt: dateString.optional(),
+    category: z.enum(['PROGRESS', 'OBSERVATION', 'FINDING', 'ACTIVITY']).optional(),
   }),
 })
 
