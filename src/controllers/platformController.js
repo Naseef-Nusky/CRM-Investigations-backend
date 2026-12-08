@@ -2,8 +2,48 @@ const prisma = require('../lib/prisma')
 const basePrisma = prisma.basePrisma
 const { httpError, parsePagination, paginationMeta, toDate } = require('../lib/http')
 const { writeAudit } = require('../lib/audit')
+const {
+  signAccessToken,
+  signRefreshToken,
+  hashToken,
+  getRefreshExpiryDate,
+} = require('../lib/tokens')
+const { publicUser } = require('./authController')
 
 const ORG_STATUSES = new Set(['TRIAL', 'ACTIVE', 'SUSPENDED', 'CANCELLED'])
+const CASE_STATUSES = new Set([
+  'NEW_ENQUIRY',
+  'QUOTED',
+  'AWAITING_PAYMENT',
+  'AWAITING_DOCUMENTS',
+  'UNDER_VERIFICATION',
+  'READY_FOR_ALLOCATION',
+  'ASSIGNED',
+  'IN_PROGRESS',
+  'AWAITING_REPORT',
+  'MANAGEMENT_REVIEW',
+  'AMENDMENTS_REQUIRED',
+  'REPORT_APPROVED',
+  'REPORT_SENT',
+  'COMPLETED',
+  'CANCELLED',
+])
+
+async function requireCompany(orgId) {
+  const org = await basePrisma.organization.findFirst({
+    where: { id: orgId, isPlatform: false },
+  })
+  if (!org) throw httpError(404, 'Company not found')
+  return org
+}
+
+const COOKIE_OPTS = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === 'production',
+  sameSite: 'lax',
+  path: '/api/auth',
+  maxAge: 7 * 24 * 60 * 60 * 1000,
+}
 
 function serializeOrg(org, extras = {}) {
   return {
@@ -352,6 +392,279 @@ async function setUserActive(req, res, next) {
   }
 }
 
+async function getCrm(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const [clients, cases, enquiries, payments, quotations] = await Promise.all([
+      basePrisma.client.findMany({
+        where: { organizationId: org.id },
+        orderBy: { updatedAt: 'desc' },
+        take: 100,
+        select: {
+          id: true,
+          fullName: true,
+          email: true,
+          telephone: true,
+          city: true,
+          postcode: true,
+          enquirySource: true,
+          notes: true,
+          createdAt: true,
+          updatedAt: true,
+          _count: { select: { investigations: true } },
+        },
+      }),
+      basePrisma.investigation.findMany({
+        where: { organizationId: org.id },
+        orderBy: { updatedAt: 'desc' },
+        take: 100,
+        include: {
+          client: { select: { id: true, fullName: true, email: true, telephone: true } },
+          service: { select: { id: true, name: true } },
+          assignedInvestigator: {
+            select: { id: true, firstName: true, lastName: true, email: true },
+          },
+        },
+      }),
+      basePrisma.enquiry.findMany({
+        where: { organizationId: org.id },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        include: {
+          client: { select: { id: true, fullName: true } },
+        },
+      }),
+      basePrisma.payment.findMany({
+        where: { organizationId: org.id },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        include: {
+          client: { select: { id: true, fullName: true } },
+          investigation: { select: { id: true, reference: true } },
+        },
+      }),
+      basePrisma.quotation.findMany({
+        where: { organizationId: org.id },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        include: {
+          service: { select: { id: true, name: true } },
+          enquiry: {
+            select: {
+              id: true,
+              client: { select: { id: true, fullName: true } },
+            },
+          },
+        },
+      }),
+    ])
+
+    res.json({
+      success: true,
+      data: {
+        organizationId: org.id,
+        clients,
+        cases,
+        enquiries,
+        payments,
+        quotations: quotations.map((q) => ({
+          ...q,
+          client: q.enquiry?.client || null,
+        })),
+      },
+    })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function updateClient(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const client = await basePrisma.client.findFirst({
+      where: { id: req.params.clientId, organizationId: org.id },
+    })
+    if (!client) throw httpError(404, 'Client not found')
+
+    const data = {}
+    for (const key of [
+      'fullName',
+      'email',
+      'telephone',
+      'addressLine1',
+      'addressLine2',
+      'city',
+      'postcode',
+      'country',
+      'enquirySource',
+      'notes',
+    ]) {
+      if (req.body[key] !== undefined) {
+        const value = req.body[key]
+        data[key] = value === '' || value === null ? null : String(value)
+      }
+    }
+    if (data.fullName !== undefined && !String(data.fullName || '').trim()) {
+      throw httpError(400, 'Full name is required')
+    }
+    if (data.fullName) data.fullName = data.fullName.trim()
+    if (!Object.keys(data).length) throw httpError(400, 'No changes provided')
+
+    const updated = await basePrisma.client.update({ where: { id: client.id }, data })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_CLIENT_UPDATE',
+      entityType: 'Client',
+      entityId: client.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id, changes: data },
+    })
+
+    res.json({ success: true, data: { client: updated } })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function updateCase(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const investigation = await basePrisma.investigation.findFirst({
+      where: { id: req.params.caseId, organizationId: org.id },
+    })
+    if (!investigation) throw httpError(404, 'Case not found')
+
+    const data = {}
+    if (req.body.status !== undefined) {
+      const status = String(req.body.status).toUpperCase()
+      if (!CASE_STATUSES.has(status)) throw httpError(400, 'Invalid case status')
+      data.status = status
+    }
+    if (req.body.instructions !== undefined) {
+      data.instructions = req.body.instructions ? String(req.body.instructions) : null
+      data.instructionsUpdatedAt = new Date()
+    }
+    if (req.body.managementNotes !== undefined) {
+      data.managementNotes = req.body.managementNotes ? String(req.body.managementNotes) : null
+    }
+    if (req.body.agreedPrice !== undefined) {
+      const n = req.body.agreedPrice === null || req.body.agreedPrice === '' ? null : Number(req.body.agreedPrice)
+      if (n !== null && Number.isNaN(n)) throw httpError(400, 'Invalid agreed price')
+      data.agreedPrice = n
+    }
+    if (req.body.quotedPrice !== undefined) {
+      const n = req.body.quotedPrice === null || req.body.quotedPrice === '' ? null : Number(req.body.quotedPrice)
+      if (n !== null && Number.isNaN(n)) throw httpError(400, 'Invalid quoted price')
+      data.quotedPrice = n
+    }
+    if (!Object.keys(data).length) throw httpError(400, 'No changes provided')
+
+    const updated = await basePrisma.investigation.update({
+      where: { id: investigation.id },
+      data,
+      include: {
+        client: { select: { id: true, fullName: true, email: true, telephone: true } },
+        service: { select: { id: true, name: true } },
+        assignedInvestigator: {
+          select: { id: true, firstName: true, lastName: true, email: true },
+        },
+      },
+    })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_CASE_UPDATE',
+      entityType: 'Investigation',
+      entityId: investigation.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id, changes: data },
+    })
+
+    res.json({ success: true, data: { case: updated } })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function openCompanyCrm(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const orgInclude = {
+      organization: {
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          status: true,
+          trialEndsAt: true,
+          plan: true,
+          isPlatform: true,
+        },
+      },
+    }
+    let target = null
+    for (const role of ['SUPER_ADMIN', 'MANAGEMENT', 'OFFICE_ADMIN']) {
+      target = await basePrisma.user.findFirst({
+        where: { organizationId: org.id, isActive: true, role },
+        orderBy: { createdAt: 'asc' },
+        include: orgInclude,
+      })
+      if (target) break
+    }
+    if (!target) throw httpError(404, 'No active staff user found to open this company CRM')
+
+    const supportClaims = {
+      platformSupport: true,
+      supportBy: req.user.id,
+    }
+    const accessToken = signAccessToken(target, supportClaims)
+    const refreshToken = signRefreshToken(target, supportClaims)
+
+    await basePrisma.refreshToken.create({
+      data: {
+        tokenHash: hashToken(refreshToken),
+        userId: target.id,
+        expiresAt: getRefreshExpiryDate(),
+      },
+    })
+
+    res.cookie('refreshToken', refreshToken, COOKIE_OPTS)
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_OPEN_COMPANY_CRM',
+      entityType: 'Organization',
+      entityId: org.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: {
+        targetOrganizationId: org.id,
+        targetUserId: target.id,
+        targetEmail: target.email,
+      },
+    })
+
+    const frontendUrl = (process.env.COMPANY_FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '')
+    res.json({
+      success: true,
+      data: {
+        accessToken,
+        user: {
+          ...publicUser(target),
+          platformSupport: true,
+          supportBy: req.user.id,
+        },
+        frontendUrl: `${frontendUrl}/?supportToken=${encodeURIComponent(accessToken)}`,
+      },
+    })
+  } catch (err) {
+    next(err)
+  }
+}
+
 module.exports = {
   overview,
   listOrganizations,
@@ -360,4 +673,8 @@ module.exports = {
   setStatus,
   extendTrial,
   setUserActive,
+  getCrm,
+  updateClient,
+  updateCase,
+  openCompanyCrm,
 }

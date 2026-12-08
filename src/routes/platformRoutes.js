@@ -14,4 +14,9 @@ router.post('/organizations/:id/status', platformController.setStatus)
 router.post('/organizations/:id/extend-trial', platformController.extendTrial)
 router.patch('/organizations/:id/users/:userId', platformController.setUserActive)
 
+router.get('/organizations/:id/crm', platformController.getCrm)
+router.patch('/organizations/:id/crm/clients/:clientId', platformController.updateClient)
+router.patch('/organizations/:id/crm/cases/:caseId', platformController.updateCase)
+router.post('/organizations/:id/open-crm', platformController.openCompanyCrm)
+
 module.exports = router

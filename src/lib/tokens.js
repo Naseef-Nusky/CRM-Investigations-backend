@@ -1,24 +1,26 @@
 const crypto = require('crypto')
 const jwt = require('jsonwebtoken')
 
-function signAccessToken(user) {
+function signAccessToken(user, extra = {}) {
   return jwt.sign(
     {
       sub: user.id,
       email: user.email,
       role: user.role,
       type: 'access',
+      ...extra,
     },
     process.env.JWT_ACCESS_SECRET,
     { expiresIn: process.env.JWT_ACCESS_EXPIRES || '15m' }
   )
 }
 
-function signRefreshToken(user) {
+function signRefreshToken(user, extra = {}) {
   return jwt.sign(
     {
       sub: user.id,
       type: 'refresh',
+      ...extra,
     },
     process.env.JWT_REFRESH_SECRET,
     { expiresIn: process.env.JWT_REFRESH_EXPIRES || '7d' }

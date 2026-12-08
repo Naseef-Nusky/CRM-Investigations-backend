@@ -51,6 +51,8 @@ function publicUser(user) {
     organizationId: user.organizationId,
     organization,
     isPlatformAdmin: user.role === 'PLATFORM_ADMIN' && Boolean(organization?.isPlatform),
+    platformSupport: Boolean(user.platformSupport),
+    supportBy: user.supportBy || null,
   }
 }
 
@@ -288,7 +290,8 @@ async function refresh(req, res, next) {
     }
 
     const isPlatformAdmin = user.role === 'PLATFORM_ADMIN' && user.organization?.isPlatform
-    if (!isPlatformAdmin) {
+    const platformSupport = Boolean(payload.platformSupport)
+    if (!isPlatformAdmin && !platformSupport) {
       const trial = trialStatus(user.organization)
       if (!trial.ok) {
         return res.status(403).json({ success: false, message: trial.reason })
@@ -300,8 +303,11 @@ async function refresh(req, res, next) {
       data: { revokedAt: new Date() },
     })
 
-    const accessToken = signAccessToken(user)
-    const newRefresh = signRefreshToken(user)
+    const supportClaims = platformSupport
+      ? { platformSupport: true, supportBy: payload.supportBy || null }
+      : {}
+    const accessToken = signAccessToken(user, supportClaims)
+    const newRefresh = signRefreshToken(user, supportClaims)
 
     await basePrisma.refreshToken.create({
       data: {
@@ -317,7 +323,11 @@ async function refresh(req, res, next) {
       success: true,
       data: {
         accessToken,
-        user: publicUser(user),
+        user: publicUser({
+          ...user,
+          platformSupport,
+          supportBy: payload.supportBy || null,
+        }),
       },
     })
   } catch (err) {

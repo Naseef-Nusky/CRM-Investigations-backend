@@ -58,7 +58,8 @@ async function authenticate(req, res, next) {
       throw err
     }
 
-    if (!isPlatformUser(user)) {
+    const platformSupport = Boolean(payload.platformSupport)
+    if (!isPlatformUser(user) && !platformSupport) {
       const trial = trialStatus(user.organization)
       if (!trial.ok) {
         const err = new Error(trial.reason)
@@ -67,7 +68,11 @@ async function authenticate(req, res, next) {
       }
     }
 
-    req.user = user
+    req.user = {
+      ...user,
+      platformSupport,
+      supportBy: payload.supportBy || null,
+    }
     withTenant(user.organizationId, () => next())
   } catch (err) {
     if (err.name === 'TokenExpiredError' || err.name === 'JsonWebTokenError') {
