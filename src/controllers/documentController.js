@@ -150,7 +150,9 @@ async function downloadDocument(req, res) {
     entityId: doc.id,
     req,
   })
-  return sendStoredFile(res, doc.filePath, doc.title)
+  return sendStoredFile(res, doc.filePath, doc.title, {
+    inline: String(req.query.inline || '') === '1',
+  })
 }
 
 async function deleteDocument(req, res) {

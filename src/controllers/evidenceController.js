@@ -22,9 +22,9 @@ async function sha256(filePath) {
 }
 
 async function listEvidence(req, res) {
-  await loadInvestigationForUser(req, req.params.id, scope)
+  const investigation = await loadInvestigationForUser(req, req.params.id, scope)
   const evidence = await prisma.evidence.findMany({
-    where: { investigationId: req.params.id },
+    where: { investigationId: investigation.id },
     orderBy: { createdAt: 'desc' },
   })
   res.json({ success: true, data: { evidence } })
@@ -66,25 +66,28 @@ async function uploadEvidence(req, res) {
 }
 
 async function downloadEvidence(req, res) {
-  await loadInvestigationForUser(req, req.params.id, scope)
+  const investigation = await loadInvestigationForUser(req, req.params.id, scope)
   const evidence = await prisma.evidence.findFirst({
-    where: { id: req.params.evidenceId, investigationId: req.params.id },
+    where: { id: req.params.evidenceId, investigationId: investigation.id },
   })
   if (!evidence) throw httpError(404, 'Evidence not found')
   await writeAudit({
     userId: req.user.id,
     action: 'EVIDENCE_DOWNLOADED',
     entityType: 'Investigation',
-    entityId: req.params.id,
+    entityId: investigation.id,
     req,
     metadata: { evidenceId: evidence.id },
   })
-  return sendStoredFile(res, evidence.filePath, evidence.title)
+  return sendStoredFile(res, evidence.filePath, evidence.title, {
+    inline: String(req.query.inline || '') === '1',
+  })
 }
 
 async function deleteEvidence(req, res) {
+  const investigation = await loadInvestigationForUser(req, req.params.id, scope)
   const evidence = await prisma.evidence.findFirst({
-    where: { id: req.params.evidenceId, investigationId: req.params.id },
+    where: { id: req.params.evidenceId, investigationId: investigation.id },
   })
   if (!evidence) throw httpError(404, 'Evidence not found')
   await prisma.evidence.delete({ where: { id: evidence.id } })
@@ -93,7 +96,7 @@ async function deleteEvidence(req, res) {
     userId: req.user.id,
     action: 'EVIDENCE_DELETED',
     entityType: 'Investigation',
-    entityId: req.params.id,
+    entityId: investigation.id,
     req,
     metadata: { evidenceId: evidence.id, title: evidence.title },
   })

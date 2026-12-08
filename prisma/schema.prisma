@@ -109,17 +109,28 @@ enum OrgStatus {
 }
 
 model Organization {
-  id           String    @id @default(cuid())
-  name         String
-  slug         String    @unique
-  status       OrgStatus @default(TRIAL)
-  trialEndsAt  DateTime?
-  plan         String    @default("trial")
-  language     String    @default("en-GB")
-  dataRegion   String    @default("UK")
-  isPlatform   Boolean   @default(false)
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  id            String    @id @default(cuid())
+  name          String
+  slug          String    @unique
+  status        OrgStatus @default(TRIAL)
+  trialEndsAt   DateTime?
+  plan          String    @default("trial")
+  language      String    @default("en-GB")
+  dataRegion    String    @default("UK")
+  isPlatform    Boolean   @default(false)
+  tradingName   String?
+  email         String?
+  phone         String?
+  website       String?
+  addressLine1  String?
+  addressLine2  String?
+  city          String?
+  postcode      String?
+  country       String?   @default("United Kingdom")
+  companyNumber String?
+  vatNumber     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   users              User[]
   clients            Client[]

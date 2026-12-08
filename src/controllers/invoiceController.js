@@ -131,7 +131,9 @@ async function downloadInvoice(req, res) {
     entityId: invoice.id,
     req,
   })
-  return sendStoredFile(res, invoice.pdfPath, `${invoice.invoiceNumber}.pdf`)
+  return sendStoredFile(res, invoice.pdfPath, `${invoice.invoiceNumber}.pdf`, {
+    inline: String(req.query.inline || '') === '1',
+  })
 }
 
 module.exports = { listInvoices, getInvoice, createInvoice, updateInvoicePayment, downloadInvoice }

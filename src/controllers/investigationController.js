@@ -61,10 +61,12 @@ async function listInvestigations(req, res) {
 
 async function getInvestigation(req, res) {
   const investigator = isInvestigator(req.user)
-  await loadInvestigationForUser(req, req.params.id, { select: { id: true, assignedInvestigatorId: true } })
+  const scoped = await loadInvestigationForUser(req, req.params.id, {
+    select: { id: true, assignedInvestigatorId: true },
+  })
 
   const investigation = await prisma.investigation.findUnique({
-    where: { id: req.params.id },
+    where: { id: scoped.id },
     include: {
       client: investigator
         ? { select: { id: true, fullName: true, addressLine1: true, addressLine2: true, city: true, postcode: true, country: true } }
@@ -152,7 +154,7 @@ async function createInvestigation(req, res) {
 }
 
 async function updateInvestigation(req, res) {
-  const existing = await prisma.investigation.findUnique({ where: { id: req.params.id } })
+  const existing = await loadInvestigationForUser(req, req.params.id)
   if (!existing) throw httpError(404, 'Investigation not found')
   if (req.body.serviceId) {
     const service = await prisma.service.findUnique({ where: { id: req.body.serviceId } })
@@ -266,8 +268,7 @@ async function updateStatus(req, res) {
 }
 
 async function markReady(req, res) {
-  const investigation = await prisma.investigation.findUnique({ where: { id: req.params.id } })
-  if (!investigation) throw httpError(404, 'Investigation not found')
+  const investigation = await loadInvestigationForUser(req, req.params.id)
   if (!canTransition(investigation.status, 'READY_FOR_ALLOCATION', req.user.role)) {
     throw httpError(409, `Case in status ${investigation.status} cannot be marked ready for allocation`)
   }
@@ -294,8 +295,7 @@ async function assertAssignableInvestigator(investigatorId) {
 }
 
 async function allocateInvestigator(req, res) {
-  const investigation = await prisma.investigation.findUnique({ where: { id: req.params.id } })
-  if (!investigation) throw httpError(404, 'Investigation not found')
+  const investigation = await loadInvestigationForUser(req, req.params.id)
   if (investigation.assignedInvestigatorId || !['READY_FOR_ALLOCATION', ...PRE_ALLOCATION].includes(investigation.status)) {
     throw httpError(409, 'Case is already allocated or not in an allocatable state. Use reassign instead.')
   }
@@ -357,11 +357,9 @@ async function allocateInvestigator(req, res) {
 }
 
 async function reassignInvestigator(req, res) {
-  const investigation = await prisma.investigation.findUnique({
-    where: { id: req.params.id },
+  const investigation = await loadInvestigationForUser(req, req.params.id, {
     include: { assignedInvestigator: { select: userSelect } },
   })
-  if (!investigation) throw httpError(404, 'Investigation not found')
   if (!investigation.assignedInvestigatorId) {
     throw httpError(409, 'Case has no investigator assigned. Use allocate instead.')
   }

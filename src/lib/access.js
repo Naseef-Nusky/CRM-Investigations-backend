@@ -10,10 +10,22 @@ function isInvestigator(user) {
   return user.role === 'INVESTIGATOR'
 }
 
-// Load an investigation and enforce investigator scoping (own assigned cases only).
-async function loadInvestigationForUser(req, id, options = {}) {
+function investigationLookup(param, organizationId) {
+  const key = String(param || '').trim()
+  if (!key) return { id: '__invalid__', organizationId }
+  // Proper case ID format: INV-2026-0001 (also accept lowercase)
+  if (/^INV-\d{4}-\d+$/i.test(key)) {
+    return { reference: key.toUpperCase(), organizationId }
+  }
+  return { id: key, organizationId }
+}
+
+// Load an investigation by cuid OR case reference (INV-YYYY-NNNN).
+// Investigators are scoped to their own assigned cases only.
+async function loadInvestigationForUser(req, param, options = {}) {
+  const where = investigationLookup(param, req.user.organizationId)
   const investigation = await prisma.investigation.findFirst({
-    where: { id, organizationId: req.user.organizationId },
+    where,
     ...options,
   })
   if (!investigation) throw httpError(404, 'Investigation not found')
@@ -23,10 +35,10 @@ async function loadInvestigationForUser(req, id, options = {}) {
         ? investigation.assignedInvestigatorId
         : (
             await prisma.investigation.findUnique({
-              where: { id },
+              where: { id: investigation.id },
               select: { assignedInvestigatorId: true },
             })
-          ).assignedInvestigatorId
+          )?.assignedInvestigatorId
     if (assigned !== req.user.id) {
       throw httpError(403, 'You can only access cases assigned to you')
     }
@@ -34,4 +46,4 @@ async function loadInvestigationForUser(req, id, options = {}) {
   return investigation
 }
 
-module.exports = { isStaff, isInvestigator, loadInvestigationForUser }
+module.exports = { isStaff, isInvestigator, loadInvestigationForUser, investigationLookup }

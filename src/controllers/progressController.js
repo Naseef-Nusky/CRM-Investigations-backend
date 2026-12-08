@@ -7,9 +7,9 @@ const author = { select: { id: true, firstName: true, lastName: true, role: true
 const scope = { select: { id: true, assignedInvestigatorId: true, status: true } }
 
 async function listProgress(req, res) {
-  await loadInvestigationForUser(req, req.params.id, scope)
+  const investigation = await loadInvestigationForUser(req, req.params.id, scope)
   const notes = await prisma.progressNote.findMany({
-    where: { investigationId: req.params.id },
+    where: { investigationId: investigation.id },
     include: { author },
     orderBy: { notedAt: 'desc' },
   })

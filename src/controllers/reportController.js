@@ -305,7 +305,9 @@ async function downloadReport(req, res) {
     entityId: report.id,
     req,
   })
-  return sendStoredFile(res, report.pdfPath, `${report.investigation.reference}-v${report.version}.pdf`)
+  return sendStoredFile(res, report.pdfPath, `${report.investigation.reference}-v${report.version}.pdf`, {
+    inline: String(req.query.inline || '') === '1',
+  })
 }
 
 module.exports = {

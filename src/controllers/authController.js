@@ -36,6 +36,10 @@ function publicUser(user) {
         status: user.organization.status,
         trialEndsAt: user.organization.trialEndsAt,
         plan: user.organization.plan,
+        language: user.organization.language,
+        tradingName: user.organization.tradingName || null,
+        email: user.organization.email || null,
+        phone: user.organization.phone || null,
         isPlatform: Boolean(user.organization.isPlatform),
       }
     : null
@@ -68,6 +72,10 @@ async function loadUserWithOrg(where) {
           status: true,
           trialEndsAt: true,
           plan: true,
+          language: true,
+          tradingName: true,
+          email: true,
+          phone: true,
           isPlatform: true,
         },
       },

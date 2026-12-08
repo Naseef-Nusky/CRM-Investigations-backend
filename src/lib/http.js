@@ -43,12 +43,20 @@ function toRelativeUploadPath(absPath) {
   return path.relative(BACKEND_ROOT, absPath).split(path.sep).join('/')
 }
 
-function sendStoredFile(res, relPath, downloadName) {
+function sendStoredFile(res, relPath, downloadName, { inline = false } = {}) {
   const abs = resolveUploadPath(relPath)
   if (!fs.existsSync(abs)) throw httpError(404, 'File no longer exists on disk')
   res.setHeader('Cache-Control', 'private, no-store')
   res.setHeader('X-Content-Type-Options', 'nosniff')
-  return res.download(abs, downloadName || path.basename(abs))
+  const name = downloadName || path.basename(abs)
+  if (inline) {
+    return res.sendFile(abs, {
+      headers: {
+        'Content-Disposition': `inline; filename="${String(name).replace(/"/g, '')}"`,
+      },
+    })
+  }
+  return res.download(abs, name)
 }
 
 function safeFileName(name) {

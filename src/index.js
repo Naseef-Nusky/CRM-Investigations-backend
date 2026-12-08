@@ -91,6 +91,7 @@ app.use('/api/investigators', investigatorRoutes)
 app.use('/api/reminders', reminderRoutes)
 app.use('/api/finance', financeRoutes)
 app.use('/api/notifications', notificationRoutes)
+app.use('/api/organization', require('./routes/organizationRoutes'))
 app.use('/api/platform', platformRoutes)
 
 // NOTE: uploads/ is intentionally NOT served statically. Files (documents, evidence,

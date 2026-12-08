@@ -1,5 +1,6 @@
 const { Resend } = require('resend')
 const prisma = require('./prisma')
+const basePrisma = prisma.basePrisma
 const { httpError } = require('./http')
 const { DEFAULT_BUSINESS } = require('./pdf')
 
@@ -10,8 +11,45 @@ function renderString(text, vars = {}) {
   )
 }
 
+async function loadTenantBusiness() {
+  const organizationId = prisma.currentOrgId()
+  if (!organizationId) return null
+  return basePrisma.organization.findUnique({
+    where: { id: organizationId },
+    select: {
+      name: true,
+      tradingName: true,
+      email: true,
+      phone: true,
+      addressLine1: true,
+      addressLine2: true,
+      city: true,
+      postcode: true,
+      country: true,
+    },
+  })
+}
+
+function businessDisplayName(org) {
+  return org?.tradingName || org?.name || DEFAULT_BUSINESS.name
+}
+
+function businessAddress(org) {
+  if (!org) return DEFAULT_BUSINESS.address || ''
+  return [org.addressLine1, org.addressLine2, org.city, org.postcode, org.country]
+    .filter(Boolean)
+    .join(', ')
+}
+
 async function buildVariables({ clientId, investigationId, extra = {} }) {
-  const vars = { businessName: DEFAULT_BUSINESS.name, ...extra }
+  const org = await loadTenantBusiness()
+  const vars = {
+    businessName: businessDisplayName(org),
+    businessEmail: org?.email || DEFAULT_BUSINESS.email || '',
+    businessPhone: org?.phone || DEFAULT_BUSINESS.phone || '',
+    businessAddress: businessAddress(org),
+    ...extra,
+  }
   let client = null
   let investigation = null
   if (investigationId) {

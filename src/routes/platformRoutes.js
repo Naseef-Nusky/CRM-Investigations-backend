@@ -1,6 +1,7 @@
 const express = require('express')
 const platformController = require('../controllers/platformController')
 const { authenticate, requirePlatformAdmin } = require('../middleware/auth')
+const { documentUpload, evidenceUpload } = require('../lib/upload')
 
 const router = express.Router()
 
@@ -8,6 +9,7 @@ router.use(authenticate, requirePlatformAdmin)
 
 router.get('/overview', platformController.overview)
 router.get('/organizations', platformController.listOrganizations)
+router.post('/organizations', platformController.createOrganization)
 router.get('/organizations/:id', platformController.getOrganization)
 router.patch('/organizations/:id', platformController.updateOrganization)
 router.post('/organizations/:id/status', platformController.setStatus)
@@ -25,5 +27,28 @@ router.post('/organizations/:id/crm/quotations', platformController.createQuotat
 router.patch('/organizations/:id/crm/quotations/:quotationId', platformController.updateQuotation)
 router.post('/organizations/:id/crm/payments', platformController.createPayment)
 router.patch('/organizations/:id/crm/payments/:paymentId', platformController.updatePayment)
+router.post('/organizations/:id/crm/calls', platformController.createCall)
+router.post(
+  '/organizations/:id/crm/documents',
+  documentUpload.single('file'),
+  platformController.uploadDocument
+)
+router.post(
+  '/organizations/:id/crm/evidence',
+  evidenceUpload.single('file'),
+  platformController.uploadEvidence
+)
+router.get(
+  '/organizations/:id/crm/documents/:documentId/download',
+  platformController.downloadDocument
+)
+router.get(
+  '/organizations/:id/crm/evidence/:evidenceId/download',
+  platformController.downloadEvidence
+)
+router.get(
+  '/organizations/:id/crm/invoices/:invoiceId/download',
+  platformController.downloadInvoice
+)
 
 module.exports = router

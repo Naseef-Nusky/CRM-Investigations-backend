@@ -1,8 +1,37 @@
 const prisma = require('../lib/prisma')
 const basePrisma = prisma.basePrisma
-const { httpError, parsePagination, paginationMeta, toDate } = require('../lib/http')
+const withTenant = prisma.withTenant
+const {
+  httpError,
+  parsePagination,
+  paginationMeta,
+  toDate,
+  sendStoredFile,
+  toRelativeUploadPath,
+} = require('../lib/http')
 const { writeAudit } = require('../lib/audit')
 const { DEFAULT_CHECKLIST } = require('../lib/checklist')
+const { hashPassword, validatePasswordStrength } = require('../lib/password')
+const { slugifyCompanyName } = require('../lib/tenant')
+const { provisionOrganizationDefaults } = require('../lib/provisionOrg')
+
+const TRIAL_DAYS = Number(process.env.TRIAL_DAYS || 30)
+
+const CALL_OUTCOMES = new Set([
+  'NEW_ENQUIRY',
+  'QUOTATION_DISCUSSED',
+  'SERVICE_AGREED',
+  'PAYMENT_DISCUSSED',
+  'PAYMENT_CONFIRMED',
+  'AWAITING_CLIENT_DECISION',
+  'SERVICE_DECLINED',
+  'FOLLOW_UP_REQUIRED',
+  'INVESTIGATION_UPDATE',
+  'GENERAL_ENQUIRY',
+  'NO_ANSWER',
+  'VOICEMAIL_LEFT',
+])
+const CALL_DIRECTIONS = new Set(['INCOMING', 'OUTGOING'])
 
 const ORG_STATUSES = new Set(['TRIAL', 'ACTIVE', 'SUSPENDED', 'CANCELLED'])
 const CASE_STATUSES = new Set([
@@ -114,6 +143,17 @@ function serializeOrg(org, extras = {}) {
     trialEndsAt: org.trialEndsAt,
     language: org.language,
     dataRegion: org.dataRegion,
+    tradingName: org.tradingName || null,
+    email: org.email || null,
+    phone: org.phone || null,
+    website: org.website || null,
+    addressLine1: org.addressLine1 || null,
+    addressLine2: org.addressLine2 || null,
+    city: org.city || null,
+    postcode: org.postcode || null,
+    country: org.country || null,
+    companyNumber: org.companyNumber || null,
+    vatNumber: org.vatNumber || null,
     isPlatform: org.isPlatform,
     createdAt: org.createdAt,
     updatedAt: org.updatedAt,
@@ -274,6 +314,133 @@ async function getOrganization(req, res, next) {
   }
 }
 
+async function createOrganization(req, res, next) {
+  try {
+    const companyName = String(req.body.companyName || req.body.name || '').trim()
+    if (companyName.length < 2) throw httpError(400, 'Company name is required')
+
+    const adminEmail = String(req.body.adminEmail || req.body.email || '').trim().toLowerCase()
+    if (!adminEmail || !adminEmail.includes('@')) throw httpError(400, 'Admin email is required')
+
+    const firstName = String(req.body.adminFirstName || req.body.firstName || '').trim()
+    const lastName = String(req.body.adminLastName || req.body.lastName || '').trim()
+    if (!firstName || !lastName) throw httpError(400, 'Admin first and last name are required')
+
+    const password = String(req.body.adminPassword || req.body.password || '')
+    const strengthError = validatePasswordStrength(password)
+    if (strengthError) throw httpError(400, strengthError)
+
+    const existingUser = await basePrisma.user.findUnique({ where: { email: adminEmail } })
+    if (existingUser) throw httpError(409, 'Admin email already registered')
+
+    let slug = slugifyCompanyName(req.body.slug || companyName)
+    if (!slug) throw httpError(400, 'Valid subdomain slug is required')
+    const slugTaken = await basePrisma.organization.findUnique({ where: { slug } })
+    if (slugTaken) {
+      slug = `${slug}-${Date.now().toString(36).slice(-4)}`
+    }
+
+    const status = String(req.body.status || 'TRIAL').toUpperCase()
+    if (!ORG_STATUSES.has(status)) throw httpError(400, 'Invalid status')
+
+    const plan = String(req.body.plan || (status === 'ACTIVE' ? 'standard' : 'trial')).trim() || 'trial'
+    let trialEndsAt = null
+    if (status === 'TRIAL') {
+      trialEndsAt =
+        toDate(req.body.trialEndsAt) ||
+        new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000)
+    } else if (req.body.trialEndsAt) {
+      trialEndsAt = toDate(req.body.trialEndsAt) ?? null
+    }
+
+    const passwordHash = await hashPassword(password)
+    const profile = {}
+    for (const field of [
+      'tradingName',
+      'phone',
+      'website',
+      'addressLine1',
+      'addressLine2',
+      'city',
+      'postcode',
+      'country',
+      'companyNumber',
+      'vatNumber',
+    ]) {
+      if (req.body[field] === undefined || req.body[field] === null || req.body[field] === '') continue
+      profile[field] = String(req.body[field]).trim()
+    }
+    if (req.body.contactEmail) profile.email = String(req.body.contactEmail).trim().toLowerCase()
+    else if (req.body.companyEmail) profile.email = String(req.body.companyEmail).trim().toLowerCase()
+
+    const result = await basePrisma.$transaction(async (tx) => {
+      const organization = await tx.organization.create({
+        data: {
+          name: companyName,
+          slug,
+          status,
+          plan,
+          trialEndsAt,
+          language: String(req.body.language || 'en-GB').trim() || 'en-GB',
+          dataRegion: 'UK',
+          isPlatform: false,
+          ...profile,
+        },
+      })
+
+      const user = await tx.user.create({
+        data: {
+          organizationId: organization.id,
+          email: adminEmail,
+          passwordHash,
+          firstName,
+          lastName,
+          phone: req.body.adminPhone ? String(req.body.adminPhone).trim() : null,
+          role: 'SUPER_ADMIN',
+        },
+      })
+
+      return { organization, user }
+    })
+
+    await withTenant(result.organization.id, () => provisionOrganizationDefaults(result.organization.id))
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_ORG_CREATED',
+      entityType: 'Organization',
+      entityId: result.organization.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: {
+        targetOrganizationId: result.organization.id,
+        slug,
+        adminUserId: result.user.id,
+        status,
+        plan,
+      },
+    })
+
+    res.status(201).json({
+      success: true,
+      data: {
+        organization: serializeOrg(result.organization, {
+          counts: { users: 1, clients: 0, cases: 0, quotations: 0, payments: 0, invoices: 0 },
+        }),
+        adminUser: {
+          id: result.user.id,
+          email: result.user.email,
+          firstName: result.user.firstName,
+          lastName: result.user.lastName,
+          role: result.user.role,
+        },
+      },
+    })
+  } catch (err) {
+    next(err)
+  }
+}
+
 async function updateOrganization(req, res, next) {
   try {
     const org = await basePrisma.organization.findFirst({
@@ -304,6 +471,25 @@ async function updateOrganization(req, res, next) {
     }
     if (req.body.language !== undefined) {
       data.language = String(req.body.language || 'en-GB')
+    }
+    const profileFields = [
+      'tradingName',
+      'email',
+      'phone',
+      'website',
+      'addressLine1',
+      'addressLine2',
+      'city',
+      'postcode',
+      'country',
+      'companyNumber',
+      'vatNumber',
+    ]
+    for (const field of profileFields) {
+      if (req.body[field] === undefined) continue
+      const value = req.body[field] === null ? null : String(req.body[field] || '').trim()
+      data[field] = value || null
+      if (field === 'email' && data.email) data.email = data.email.toLowerCase()
     }
 
     if (!Object.keys(data).length) throw httpError(400, 'No changes provided')
@@ -454,81 +640,118 @@ async function setUserActive(req, res, next) {
 async function getCrm(req, res, next) {
   try {
     const org = await requireCompany(req.params.id)
-    const [clients, cases, enquiries, payments, quotations, services, investigators] = await Promise.all([
-      basePrisma.client.findMany({
-        where: { organizationId: org.id },
-        orderBy: { updatedAt: 'desc' },
-        take: 200,
-        select: {
-          id: true,
-          fullName: true,
-          email: true,
-          telephone: true,
-          addressLine1: true,
-          city: true,
-          postcode: true,
-          enquirySource: true,
-          notes: true,
-          createdAt: true,
-          updatedAt: true,
-          _count: { select: { investigations: true } },
-        },
-      }),
-      basePrisma.investigation.findMany({
-        where: { organizationId: org.id },
-        orderBy: { updatedAt: 'desc' },
-        take: 200,
-        include: {
-          client: { select: { id: true, fullName: true, email: true, telephone: true } },
-          service: { select: { id: true, name: true } },
-          assignedInvestigator: {
-            select: { id: true, firstName: true, lastName: true, email: true },
+    const [clients, cases, enquiries, payments, quotations, services, investigators, documents, calls, invoices, evidence] =
+      await Promise.all([
+        basePrisma.client.findMany({
+          where: { organizationId: org.id },
+          orderBy: { updatedAt: 'desc' },
+          take: 200,
+          select: {
+            id: true,
+            fullName: true,
+            email: true,
+            telephone: true,
+            addressLine1: true,
+            city: true,
+            postcode: true,
+            enquirySource: true,
+            notes: true,
+            createdAt: true,
+            updatedAt: true,
+            _count: { select: { investigations: true } },
           },
-        },
-      }),
-      basePrisma.enquiry.findMany({
-        where: { organizationId: org.id },
-        orderBy: { createdAt: 'desc' },
-        take: 100,
-        include: {
-          client: { select: { id: true, fullName: true } },
-          service: { select: { id: true, name: true } },
-        },
-      }),
-      basePrisma.payment.findMany({
-        where: { organizationId: org.id },
-        orderBy: { createdAt: 'desc' },
-        take: 100,
-        include: {
-          client: { select: { id: true, fullName: true } },
-          investigation: { select: { id: true, reference: true } },
-        },
-      }),
-      basePrisma.quotation.findMany({
-        where: { organizationId: org.id },
-        orderBy: { createdAt: 'desc' },
-        take: 100,
-        include: {
-          service: { select: { id: true, name: true } },
-          enquiry: {
-            select: {
-              id: true,
-              client: { select: { id: true, fullName: true } },
+        }),
+        basePrisma.investigation.findMany({
+          where: { organizationId: org.id },
+          orderBy: { updatedAt: 'desc' },
+          take: 200,
+          include: {
+            client: { select: { id: true, fullName: true, email: true, telephone: true } },
+            service: { select: { id: true, name: true } },
+            assignedInvestigator: {
+              select: { id: true, firstName: true, lastName: true, email: true },
             },
           },
-        },
-      }),
-      basePrisma.service.findMany({
-        where: { organizationId: org.id, isActive: true },
-        orderBy: { name: 'asc' },
-        select: { id: true, name: true, standardPrice: true },
-      }),
-      basePrisma.user.findMany({
-        where: { organizationId: org.id, role: 'INVESTIGATOR', isActive: true },
-        orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
-        select: { id: true, firstName: true, lastName: true, email: true },
-      }),
-    ])
+        }),
+        basePrisma.enquiry.findMany({
+          where: { organizationId: org.id },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+          include: {
+            client: { select: { id: true, fullName: true } },
+            service: { select: { id: true, name: true } },
+          },
+        }),
+        basePrisma.payment.findMany({
+          where: { organizationId: org.id },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+          include: {
+            client: { select: { id: true, fullName: true } },
+            investigation: { select: { id: true, reference: true } },
+          },
+        }),
+        basePrisma.quotation.findMany({
+          where: { organizationId: org.id },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+          include: {
+            service: { select: { id: true, name: true } },
+            enquiry: {
+              select: {
+                id: true,
+                client: { select: { id: true, fullName: true } },
+              },
+            },
+          },
+        }),
+        basePrisma.service.findMany({
+          where: { organizationId: org.id, isActive: true },
+          orderBy: { name: 'asc' },
+          select: { id: true, name: true, standardPrice: true },
+        }),
+        basePrisma.user.findMany({
+          where: { organizationId: org.id, role: 'INVESTIGATOR', isActive: true },
+          orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+          select: { id: true, firstName: true, lastName: true, email: true },
+        }),
+        basePrisma.document.findMany({
+          where: { organizationId: org.id },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+          include: {
+            client: { select: { id: true, fullName: true } },
+            investigation: { select: { id: true, reference: true } },
+          },
+        }),
+        basePrisma.callLog.findMany({
+          where: { organizationId: org.id },
+          orderBy: { contactedAt: 'desc' },
+          take: 100,
+          include: {
+            client: { select: { id: true, fullName: true } },
+            investigation: { select: { id: true, reference: true } },
+            handler: { select: { id: true, firstName: true, lastName: true } },
+          },
+        }),
+        basePrisma.invoice.findMany({
+          where: { organizationId: org.id },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+          include: {
+            client: { select: { id: true, fullName: true } },
+            investigation: { select: { id: true, reference: true } },
+          },
+        }),
+        basePrisma.evidence.findMany({
+          where: { investigation: { organizationId: org.id } },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+          include: {
+            investigation: { select: { id: true, reference: true, clientId: true } },
+          },
+        }),
+      ])
 
     res.json({
       success: true,
@@ -540,6 +763,10 @@ async function getCrm(req, res, next) {
         payments,
         services,
         investigators,
+        documents,
+        calls,
+        invoices,
+        evidence,
         quotations: quotations.map((q) => ({
           ...q,
           client: q.enquiry?.client || null,
@@ -1084,10 +1311,224 @@ async function updatePayment(req, res, next) {
   }
 }
 
+async function createCall(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const direction = String(req.body.direction || 'INCOMING').toUpperCase()
+    const outcome = String(req.body.outcome || '').toUpperCase()
+    if (!CALL_DIRECTIONS.has(direction)) throw httpError(400, 'Invalid call direction')
+    if (!CALL_OUTCOMES.has(outcome)) throw httpError(400, 'Invalid call outcome')
+
+    let clientId = req.body.clientId || null
+    if (clientId) {
+      const client = await basePrisma.client.findFirst({
+        where: { id: clientId, organizationId: org.id },
+      })
+      if (!client) throw httpError(400, 'Client not found')
+    }
+
+    let investigationId = req.body.investigationId || null
+    if (investigationId) {
+      const inv = await basePrisma.investigation.findFirst({
+        where: { id: investigationId, organizationId: org.id },
+      })
+      if (!inv) throw httpError(400, 'Case not found')
+      if (!clientId) clientId = inv.clientId
+    }
+
+    const handlerId = await companyStaffUserId(org.id)
+    const call = await basePrisma.callLog.create({
+      data: {
+        organizationId: org.id,
+        direction,
+        outcome,
+        handlerId,
+        clientId,
+        investigationId,
+        telephone: req.body.telephone || null,
+        personSpokenTo: req.body.personSpokenTo || null,
+        purpose: req.body.purpose || null,
+        servicesDiscussed: req.body.servicesDiscussed || null,
+        notes: req.body.notes || null,
+        actionsAgreed: req.body.actionsAgreed || null,
+        followUpAt: toDate(req.body.followUpAt),
+        contactedAt: toDate(req.body.contactedAt) || new Date(),
+      },
+      include: {
+        client: { select: { id: true, fullName: true } },
+        investigation: { select: { id: true, reference: true } },
+        handler: { select: { id: true, firstName: true, lastName: true } },
+      },
+    })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_CALL_CREATE',
+      entityType: 'CallLog',
+      entityId: call.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id },
+    })
+
+    res.status(201).json({ success: true, data: { call } })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function uploadDocument(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    if (!req.file) throw httpError(400, 'File is required (multipart field "file")')
+
+    let clientId = req.body.clientId || null
+    let investigationId = req.body.investigationId || null
+
+    if (investigationId) {
+      const inv = await basePrisma.investigation.findFirst({
+        where: { id: investigationId, organizationId: org.id },
+      })
+      if (!inv) throw httpError(400, 'Case not found')
+      clientId = clientId || inv.clientId
+    } else if (clientId) {
+      const client = await basePrisma.client.findFirst({
+        where: { id: clientId, organizationId: org.id },
+      })
+      if (!client) throw httpError(400, 'Client not found')
+    } else {
+      throw httpError(400, 'clientId or investigationId is required')
+    }
+
+    const document = await basePrisma.document.create({
+      data: {
+        organizationId: org.id,
+        clientId,
+        investigationId,
+        title: req.body.title || req.file.originalname,
+        category: req.body.category || null,
+        filePath: toRelativeUploadPath(req.file.path),
+        mimeType: req.file.mimetype || null,
+        uploadedById: req.user.id,
+      },
+      include: {
+        client: { select: { id: true, fullName: true } },
+        investigation: { select: { id: true, reference: true } },
+      },
+    })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_DOCUMENT_UPLOAD',
+      entityType: 'Document',
+      entityId: document.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id },
+    })
+
+    res.status(201).json({ success: true, data: { document } })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function uploadEvidence(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    if (!req.file) throw httpError(400, 'File is required (multipart field "file")')
+    const investigationId = req.body.investigationId
+    if (!investigationId) throw httpError(400, 'investigationId is required')
+
+    const inv = await basePrisma.investigation.findFirst({
+      where: { id: investigationId, organizationId: org.id },
+    })
+    if (!inv) throw httpError(400, 'Case not found')
+
+    const evidence = await basePrisma.evidence.create({
+      data: {
+        investigationId: inv.id,
+        title: req.body.title || req.file.originalname,
+        notes: req.body.notes || null,
+        filePath: toRelativeUploadPath(req.file.path),
+        mimeType: req.file.mimetype || null,
+        uploadedById: req.user.id,
+      },
+      include: {
+        investigation: { select: { id: true, reference: true } },
+      },
+    })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_EVIDENCE_UPLOAD',
+      entityType: 'Evidence',
+      entityId: evidence.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id, investigationId: inv.id },
+    })
+
+    res.status(201).json({ success: true, data: { evidence } })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function downloadDocument(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const doc = await basePrisma.document.findFirst({
+      where: { id: req.params.documentId, organizationId: org.id },
+    })
+    if (!doc) throw httpError(404, 'Document not found')
+    return sendStoredFile(res, doc.filePath, doc.title, {
+      inline: String(req.query.inline || '') === '1',
+    })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function downloadEvidence(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const evidence = await basePrisma.evidence.findFirst({
+      where: {
+        id: req.params.evidenceId,
+        investigation: { organizationId: org.id },
+      },
+    })
+    if (!evidence) throw httpError(404, 'Evidence not found')
+    return sendStoredFile(res, evidence.filePath, evidence.title, {
+      inline: String(req.query.inline || '') === '1',
+    })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function downloadInvoice(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const invoice = await basePrisma.invoice.findFirst({
+      where: { id: req.params.invoiceId, organizationId: org.id },
+    })
+    if (!invoice) throw httpError(404, 'Invoice not found')
+    if (!invoice.pdfPath) throw httpError(404, 'Invoice PDF not available')
+    return sendStoredFile(res, invoice.pdfPath, `${invoice.invoiceNumber}.pdf`, {
+      inline: String(req.query.inline || '') === '1',
+    })
+  } catch (err) {
+    next(err)
+  }
+}
+
 module.exports = {
   overview,
   listOrganizations,
   getOrganization,
+  createOrganization,
   updateOrganization,
   setStatus,
   extendTrial,
@@ -1103,4 +1544,10 @@ module.exports = {
   updateQuotation,
   createPayment,
   updatePayment,
+  createCall,
+  uploadDocument,
+  uploadEvidence,
+  downloadDocument,
+  downloadEvidence,
+  downloadInvoice,
 }

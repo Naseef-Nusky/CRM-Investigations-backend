@@ -15,22 +15,22 @@ function readinessPayload(r) {
 }
 
 async function listChecklist(req, res) {
-  await loadInvestigationForUser(req, req.params.id, scope)
+  const investigation = await loadInvestigationForUser(req, req.params.id, scope)
   const [items, readiness] = await Promise.all([
     prisma.checklistItem.findMany({
-      where: { investigationId: req.params.id },
+      where: { investigationId: investigation.id },
       orderBy: { createdAt: 'asc' },
     }),
-    getChecklistReadiness(req.params.id),
+    getChecklistReadiness(investigation.id),
   ])
   res.json({ success: true, data: { items, readiness: readinessPayload(readiness) } })
 }
 
 async function addChecklistItem(req, res) {
-  await loadInvestigationForUser(req, req.params.id, scope)
+  const investigation = await loadInvestigationForUser(req, req.params.id, scope)
   const item = await prisma.checklistItem.create({
     data: {
-      investigationId: req.params.id,
+      investigationId: investigation.id,
       label: req.body.label,
       isMandatory: req.body.isMandatory ?? false,
     },
@@ -39,7 +39,7 @@ async function addChecklistItem(req, res) {
     userId: req.user.id,
     action: 'CHECKLIST_ITEM_ADDED',
     entityType: 'Investigation',
-    entityId: req.params.id,
+    entityId: investigation.id,
     req,
     metadata: { itemId: item.id, label: item.label },
   })
@@ -47,19 +47,19 @@ async function addChecklistItem(req, res) {
 }
 
 async function patchChecklistItem(req, res) {
-  await loadInvestigationForUser(req, req.params.id, scope)
+  const investigation = await loadInvestigationForUser(req, req.params.id, scope)
   const existing = await prisma.checklistItem.findFirst({
-    where: { id: req.params.itemId, investigationId: req.params.id },
+    where: { id: req.params.itemId, investigationId: investigation.id },
   })
   if (!existing) throw httpError(404, 'Checklist item not found')
 
   const item = await prisma.checklistItem.update({ where: { id: existing.id }, data: req.body })
-  const readiness = await getChecklistReadiness(req.params.id)
+  const readiness = await getChecklistReadiness(investigation.id)
   await writeAudit({
     userId: req.user.id,
     action: 'CHECKLIST_ITEM_UPDATED',
     entityType: 'Investigation',
-    entityId: req.params.id,
+    entityId: investigation.id,
     req,
     metadata: { itemId: item.id, label: item.label, from: existing.status, to: item.status },
   })
