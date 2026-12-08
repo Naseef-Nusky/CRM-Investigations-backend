@@ -29,7 +29,8 @@ function currentOrgId() {
 }
 
 function withTenant(organizationId, fn) {
-  return tenantContext.run({ organizationId }, fn)
+  // Keep ALS active for async work started inside fn (Promise-returning callbacks).
+  return tenantContext.run({ organizationId }, () => Promise.resolve().then(() => fn()))
 }
 
 function injectWhere(model, args) {

@@ -99,6 +99,35 @@ app.use('/api/platform', platformRoutes)
 app.use(notFound)
 app.use(errorHandler)
 
-app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`)
-})
+async function checkDatabase() {
+  const prisma = require('./lib/prisma')
+  const dbUrl = process.env.DATABASE_URL || ''
+  let host = 'unknown'
+  try {
+    host = new URL(dbUrl.replace(/^postgresql:/, 'http:')).hostname
+  } catch {
+    // ignore parse errors — still try to connect
+  }
+
+  try {
+    await prisma.basePrisma.$queryRaw`SELECT 1`
+    console.log(`Database: CONNECTED OK (${host})`)
+    return true
+  } catch (err) {
+    console.error('Database: CONNECT FAILED')
+    console.error(err.message)
+    return false
+  }
+}
+
+async function start() {
+  const dbOk = await checkDatabase()
+  app.listen(PORT, () => {
+    console.log(`Server running on http://localhost:${PORT}`)
+    if (!dbOk) {
+      console.error('Warning: API started but database is not reachable')
+    }
+  })
+}
+
+start()

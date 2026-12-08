@@ -1,10 +1,8 @@
 const prisma = require('../lib/prisma')
 const basePrisma = prisma.basePrisma
-const withTenant = prisma.withTenant
 const { httpError, parsePagination, paginationMeta, toDate } = require('../lib/http')
 const { writeAudit } = require('../lib/audit')
-const { nextInvestigationReference } = require('../lib/caseRef')
-const { createDefaultChecklist } = require('../lib/checklist')
+const { DEFAULT_CHECKLIST } = require('../lib/checklist')
 
 const ORG_STATUSES = new Set(['TRIAL', 'ACTIVE', 'SUSPENDED', 'CANCELLED'])
 const CASE_STATUSES = new Set([
@@ -79,6 +77,31 @@ function clientFields(body, { requireName = false } = {}) {
   if (requireName && !data.fullName) throw httpError(400, 'Full name is required')
   if (data.fullName !== undefined && !data.fullName) throw httpError(400, 'Full name is required')
   return data
+}
+
+async function nextCaseReference(organizationId, date = new Date()) {
+  const prefix = `INV-${date.getFullYear()}-`
+  const latest = await basePrisma.investigation.findFirst({
+    where: { organizationId, reference: { startsWith: prefix } },
+    orderBy: { reference: 'desc' },
+    select: { reference: true },
+  })
+  const last = latest ? parseInt(latest.reference.slice(prefix.length), 10) : 0
+  const seq = (Number.isNaN(last) ? 0 : last) + 1
+  return `${prefix}${String(seq).padStart(4, '0')}`
+}
+
+async function seedCaseChecklist(investigationId) {
+  const existing = await basePrisma.checklistItem.count({ where: { investigationId } })
+  if (existing > 0) return
+  await basePrisma.checklistItem.createMany({
+    data: DEFAULT_CHECKLIST.map((item) => ({
+      investigationId,
+      label: item.label,
+      isMandatory: true,
+      status: 'OUTSTANDING',
+    })),
+  })
 }
 
 function serializeOrg(org, extras = {}) {
@@ -533,14 +556,13 @@ async function createClient(req, res, next) {
     const org = await requireCompany(req.params.id)
     const data = clientFields(req.body, { requireName: true })
     const ownerId = await companyStaffUserId(org.id)
-    const client = await withTenant(org.id, () =>
-      prisma.client.create({
-        data: {
-          ...data,
-          ownerId,
-        },
-      })
-    )
+    const client = await basePrisma.client.create({
+      data: {
+        organizationId: org.id,
+        ...data,
+        ownerId,
+      },
+    })
     await writeAudit({
       userId: req.user.id,
       action: 'PLATFORM_CLIENT_CREATE',
@@ -604,43 +626,42 @@ async function createCase(req, res, next) {
     const status = String(req.body.status || 'NEW_ENQUIRY').toUpperCase()
     if (!CASE_STATUSES.has(status)) throw httpError(400, 'Invalid case status')
 
-    const investigation = await withTenant(org.id, async () => {
-      let created = null
-      for (let attempt = 0; attempt < 5 && !created; attempt += 1) {
-        try {
-          created = await prisma.investigation.create({
-            data: {
-              reference: await nextInvestigationReference(org.id),
-              clientId: client.id,
-              serviceId: service?.id || null,
-              status,
-              quotedPrice:
-                req.body.quotedPrice !== undefined && req.body.quotedPrice !== ''
-                  ? Number(req.body.quotedPrice)
-                  : service?.standardPrice ?? null,
-              agreedPrice:
-                req.body.agreedPrice !== undefined && req.body.agreedPrice !== ''
-                  ? Number(req.body.agreedPrice)
-                  : null,
-              instructions: req.body.instructions || null,
-              managementNotes: req.body.managementNotes || null,
-            },
-          })
-        } catch (err) {
-          if (err.code !== 'P2002' || attempt === 4) throw err
-        }
-      }
-      await createDefaultChecklist(created.id)
-      return prisma.investigation.findUnique({
-        where: { id: created.id },
-        include: {
-          client: { select: { id: true, fullName: true, email: true, telephone: true } },
-          service: { select: { id: true, name: true } },
-          assignedInvestigator: {
-            select: { id: true, firstName: true, lastName: true, email: true },
+    let created = null
+    for (let attempt = 0; attempt < 5 && !created; attempt += 1) {
+      try {
+        created = await basePrisma.investigation.create({
+          data: {
+            organizationId: org.id,
+            reference: await nextCaseReference(org.id),
+            clientId: client.id,
+            serviceId: service?.id || null,
+            status,
+            quotedPrice:
+              req.body.quotedPrice !== undefined && req.body.quotedPrice !== ''
+                ? Number(req.body.quotedPrice)
+                : service?.standardPrice ?? null,
+            agreedPrice:
+              req.body.agreedPrice !== undefined && req.body.agreedPrice !== ''
+                ? Number(req.body.agreedPrice)
+                : null,
+            instructions: req.body.instructions || null,
+            managementNotes: req.body.managementNotes || null,
           },
+        })
+      } catch (err) {
+        if (err.code !== 'P2002' || attempt === 4) throw err
+      }
+    }
+    await seedCaseChecklist(created.id)
+    const investigation = await basePrisma.investigation.findUnique({
+      where: { id: created.id },
+      include: {
+        client: { select: { id: true, fullName: true, email: true, telephone: true } },
+        service: { select: { id: true, name: true } },
+        assignedInvestigator: {
+          select: { id: true, firstName: true, lastName: true, email: true },
         },
-      })
+      },
     })
 
     await writeAudit({
@@ -770,23 +791,22 @@ async function createEnquiry(req, res, next) {
     }
 
     const handlerId = await companyStaffUserId(org.id)
-    const enquiry = await withTenant(org.id, () =>
-      prisma.enquiry.create({
-        data: {
-          clientId: client.id,
-          serviceId: req.body.serviceId || null,
-          handlerId,
-          summary,
-          status,
-          source: req.body.source || null,
-          notes: req.body.notes || null,
-        },
-        include: {
-          client: { select: { id: true, fullName: true } },
-          service: { select: { id: true, name: true } },
-        },
-      })
-    )
+    const enquiry = await basePrisma.enquiry.create({
+      data: {
+        organizationId: org.id,
+        clientId: client.id,
+        serviceId: req.body.serviceId || null,
+        handlerId,
+        summary,
+        status,
+        source: req.body.source || null,
+        notes: req.body.notes || null,
+      },
+      include: {
+        client: { select: { id: true, fullName: true } },
+        service: { select: { id: true, name: true } },
+      },
+    })
 
     await writeAudit({
       userId: req.user.id,
@@ -871,23 +891,22 @@ async function createQuotation(req, res, next) {
     const status = String(req.body.status || 'ISSUED').toUpperCase()
     if (!QUOTE_STATUSES.has(status)) throw httpError(400, 'Invalid quotation status')
 
-    const quotation = await withTenant(org.id, () =>
-      prisma.quotation.create({
-        data: {
-          serviceId: service.id,
-          enquiryId,
-          amount,
-          details: req.body.details || null,
-          status,
+    const quotation = await basePrisma.quotation.create({
+      data: {
+        organizationId: org.id,
+        serviceId: service.id,
+        enquiryId,
+        amount,
+        details: req.body.details || null,
+        status,
+      },
+      include: {
+        service: { select: { id: true, name: true } },
+        enquiry: {
+          select: { id: true, client: { select: { id: true, fullName: true } } },
         },
-        include: {
-          service: { select: { id: true, name: true } },
-          enquiry: {
-            select: { id: true, client: { select: { id: true, fullName: true } } },
-          },
-        },
-      })
-    )
+      },
+    })
 
     await writeAudit({
       userId: req.user.id,
@@ -983,24 +1002,23 @@ async function createPayment(req, res, next) {
     }
 
     const recordedById = await companyStaffUserId(org.id)
-    const payment = await withTenant(org.id, () =>
-      prisma.payment.create({
-        data: {
-          clientId: client.id,
-          investigationId,
-          amount,
-          status,
-          method: req.body.method || null,
-          notes: req.body.notes || null,
-          recordedById,
-          receivedAt: toDate(req.body.receivedAt) || new Date(),
-        },
-        include: {
-          client: { select: { id: true, fullName: true } },
-          investigation: { select: { id: true, reference: true } },
-        },
-      })
-    )
+    const payment = await basePrisma.payment.create({
+      data: {
+        organizationId: org.id,
+        clientId: client.id,
+        investigationId,
+        amount,
+        status,
+        method: req.body.method || null,
+        notes: req.body.notes || null,
+        recordedById,
+        receivedAt: toDate(req.body.receivedAt) || new Date(),
+      },
+      include: {
+        client: { select: { id: true, fullName: true } },
+        investigation: { select: { id: true, reference: true } },
+      },
+    })
 
     await writeAudit({
       userId: req.user.id,
