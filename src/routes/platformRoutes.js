@@ -15,8 +15,15 @@ router.post('/organizations/:id/extend-trial', platformController.extendTrial)
 router.patch('/organizations/:id/users/:userId', platformController.setUserActive)
 
 router.get('/organizations/:id/crm', platformController.getCrm)
+router.post('/organizations/:id/crm/clients', platformController.createClient)
 router.patch('/organizations/:id/crm/clients/:clientId', platformController.updateClient)
+router.post('/organizations/:id/crm/cases', platformController.createCase)
 router.patch('/organizations/:id/crm/cases/:caseId', platformController.updateCase)
-router.post('/organizations/:id/open-crm', platformController.openCompanyCrm)
+router.post('/organizations/:id/crm/enquiries', platformController.createEnquiry)
+router.patch('/organizations/:id/crm/enquiries/:enquiryId', platformController.updateEnquiry)
+router.post('/organizations/:id/crm/quotations', platformController.createQuotation)
+router.patch('/organizations/:id/crm/quotations/:quotationId', platformController.updateQuotation)
+router.post('/organizations/:id/crm/payments', platformController.createPayment)
+router.patch('/organizations/:id/crm/payments/:paymentId', platformController.updatePayment)
 
 module.exports = router
