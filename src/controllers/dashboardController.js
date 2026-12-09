@@ -14,14 +14,20 @@ async function getDashboard(req, res, next) {
     const [
       newClients,
       openEnquiries,
+      newEnquiries,
       callsToday,
+      callsInToday,
+      callsOutToday,
       outstandingCallbacks,
       recentCalls,
       recentClients,
     ] = await Promise.all([
       prisma.client.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
       prisma.enquiry.count({ where: { status: { in: ['OPEN', 'QUOTED'] } } }),
+      prisma.enquiry.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
       prisma.callLog.count({ where: { contactedAt: { gte: startOfDay } } }),
+      prisma.callLog.count({ where: { contactedAt: { gte: startOfDay }, direction: 'INCOMING' } }),
+      prisma.callLog.count({ where: { contactedAt: { gte: startOfDay }, direction: 'OUTGOING' } }),
       prisma.callLog.count({
         where: {
           followUpAt: { lte: now },
@@ -48,6 +54,7 @@ async function getDashboard(req, res, next) {
         orderBy: { createdAt: 'desc' },
         select: {
           id: true,
+          reference: true,
           fullName: true,
           telephone: true,
           email: true,
@@ -83,6 +90,11 @@ async function getDashboard(req, res, next) {
       revenue,
       outstandingInvoices,
       pendingPayments,
+      partPayments,
+      refunds,
+      invoicesIssued,
+      overdueReports,
+      discussionGroups,
       workloadGroups,
       investigators,
       myReminders,
@@ -92,6 +104,19 @@ async function getDashboard(req, res, next) {
       revenueSnapshot(),
       outstandingInvoiceStats(),
       prisma.payment.count({ where: { status: { in: ['AWAITING_PAYMENT', 'OUTSTANDING_BALANCE'] } } }),
+      prisma.payment.count({ where: { status: 'PART_PAYMENT' } }),
+      prisma.payment.count({ where: { status: 'REFUND' } }),
+      prisma.invoice.count(),
+      prisma.investigation.count({
+        where: {
+          status: { in: ['AWAITING_REPORT', 'AMENDMENTS_REQUIRED'] },
+          OR: [
+            { expectedCompletionDate: { lt: now } },
+            { updatedAt: { lt: sevenDaysAgo } },
+          ],
+        },
+      }),
+      prisma.serviceDiscussion.groupBy({ by: ['decision'], _count: { _all: true } }),
       prisma.investigation.groupBy({
         by: ['assignedInvestigatorId'],
         where: { assignedInvestigatorId: { not: null }, status: { in: ACTIVE_CASE_STATUSES } },
@@ -135,13 +160,21 @@ async function getDashboard(req, res, next) {
         stats: {
           newClients,
           openEnquiries,
+          newEnquiries,
           callsToday,
+          callsInToday,
+          callsOutToday,
           outstandingCallbacks,
           dueReminders: myReminders,
           readyForAllocation: caseStatusCounts.READY_FOR_ALLOCATION || 0,
           awaitingManagementReview: caseStatusCounts.MANAGEMENT_REVIEW || 0,
+          overdueReports,
+          casesAllocated: Object.values(workloadMap).reduce((a, b) => a + b, 0),
         },
         quotations,
+        serviceDecisions: Object.fromEntries(
+          discussionGroups.map((g) => [g.decision, g._count._all])
+        ),
         payments: {
           revenueToday: revenue.today.total,
           revenueWeek: revenue.week.total,
@@ -149,6 +182,9 @@ async function getDashboard(req, res, next) {
           paymentsToday: revenue.today.count,
           outstandingInvoices,
           pendingPayments,
+          partPayments,
+          refunds,
+          invoicesIssued,
         },
         caseStatusCounts,
         investigatorWorkload,
@@ -176,6 +212,7 @@ async function globalSearch(req, res, next) {
       prisma.client.findMany({
         where: {
           OR: [
+            { reference: { contains: q } },
             { fullName: { contains: q } },
             { email: { contains: q } },
             { telephone: { contains: q } },
@@ -184,6 +221,7 @@ async function globalSearch(req, res, next) {
         take: 10,
         select: {
           id: true,
+          reference: true,
           fullName: true,
           email: true,
           telephone: true,

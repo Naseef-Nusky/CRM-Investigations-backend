@@ -69,7 +69,7 @@ async function getInvestigation(req, res) {
     where: { id: scoped.id },
     include: {
       client: investigator
-        ? { select: { id: true, fullName: true, addressLine1: true, addressLine2: true, city: true, postcode: true, country: true } }
+        ? { select: { id: true, reference: true, fullName: true, addressLine1: true, addressLine2: true, city: true, postcode: true, country: true } }
         : true,
       service: true,
       assignedInvestigator: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
@@ -272,7 +272,15 @@ async function markReady(req, res) {
   if (!canTransition(investigation.status, 'READY_FOR_ALLOCATION', req.user.role)) {
     throw httpError(409, `Case in status ${investigation.status} cannot be marked ready for allocation`)
   }
-  const updated = await moveToReadyForAllocation(req, investigation, req.body?.allocationException)
+  const readiness = await getChecklistReadiness(investigation.id)
+  const exception = req.body?.allocationException
+  if (!readiness.checklistComplete && exception) {
+    // Only management/super-admin may authorise allocation exceptions.
+    if (!['SUPER_ADMIN', 'MANAGEMENT'].includes(req.user.role)) {
+      throw httpError(403, 'Only management can authorise a readiness exception')
+    }
+  }
+  const updated = await moveToReadyForAllocation(req, investigation, exception)
   res.json({ success: true, data: { investigation: updated } })
 }
 
@@ -429,11 +437,30 @@ async function acknowledgeInstructions(req, res) {
   res.json({ success: true, data: { investigation: updated } })
 }
 
+async function deleteInvestigation(req, res) {
+  const existing = await loadInvestigationForUser(req, req.params.id)
+  if (!existing) throw httpError(404, 'Investigation not found')
+
+  await prisma.investigation.delete({ where: { id: existing.id } })
+
+  await writeAudit({
+    userId: req.user.id,
+    action: 'INVESTIGATION_DELETED',
+    entityType: 'Investigation',
+    entityId: existing.id,
+    req,
+    metadata: { reference: existing.reference, status: existing.status, clientId: existing.clientId },
+  })
+
+  res.json({ success: true, message: 'Case deleted' })
+}
+
 module.exports = {
   listInvestigations,
   getInvestigation,
   createInvestigation,
   updateInvestigation,
+  deleteInvestigation,
   updateStatus,
   markReady,
   allocateInvestigator,

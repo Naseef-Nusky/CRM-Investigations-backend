@@ -4,7 +4,7 @@ const { markChecklistByCategory } = require('../lib/checklist')
 const { httpError, parsePagination, paginationMeta, toDate } = require('../lib/http')
 
 const include = {
-  client: { select: { id: true, fullName: true } },
+  client: { select: { id: true, reference: true, fullName: true } },
   investigation: { select: { id: true, reference: true, status: true } },
   recordedBy: { select: { id: true, firstName: true, lastName: true } },
 }

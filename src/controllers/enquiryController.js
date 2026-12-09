@@ -14,7 +14,7 @@ async function listEnquiries(req, res, next) {
       prisma.enquiry.findMany({
         where,
         include: {
-          client: { select: { id: true, fullName: true, telephone: true, email: true } },
+          client: { select: { id: true, reference: true, fullName: true, telephone: true, email: true } },
           service: true,
           handler: { select: { id: true, firstName: true, lastName: true } },
         },

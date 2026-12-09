@@ -95,10 +95,13 @@ async function seedCompanyDummyData({ organization, admin, office, investigator 
       clients.push(existing)
       continue
     }
+    const year = new Date().getFullYear()
+    const seq = String(clients.length + 1).padStart(4, '0')
     clients.push(
       await prisma.client.create({
         data: {
           organizationId: organization.id,
+          reference: `CLT-${year}-${seq}`,
           ...row,
           ownerId: office.id,
         },

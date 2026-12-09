@@ -1,12 +1,27 @@
+const fs = require('fs')
 const prisma = require('../lib/prisma')
+const basePrisma = prisma.basePrisma
 const { writeAudit } = require('../lib/audit')
 const { nextInvoiceNumber } = require('../lib/caseRef')
 const { generateInvoicePdf } = require('../lib/pdf')
-const { httpError, parsePagination, paginationMeta, sendStoredFile, toDate } = require('../lib/http')
+const { recordEmail } = require('../lib/email')
+const {
+  httpError,
+  parsePagination,
+  paginationMeta,
+  sendStoredFile,
+  toDate,
+  resolveUploadPath,
+} = require('../lib/http')
 
 const include = {
-  client: { select: { id: true, fullName: true, email: true } },
+  client: { select: { id: true, reference: true, fullName: true, email: true } },
   investigation: { select: { id: true, reference: true, status: true } },
+}
+
+async function loadOrganization(organizationId) {
+  if (!organizationId) return null
+  return basePrisma.organization.findUnique({ where: { id: organizationId } })
 }
 
 async function listInvoices(req, res) {
@@ -72,7 +87,8 @@ async function createInvoice(req, res) {
     }
   }
 
-  const pdfPath = await generateInvoicePdf({ invoice, client, investigation })
+  const organization = await loadOrganization(req.user.organizationId)
+  const pdfPath = await generateInvoicePdf({ invoice, client, investigation, organization })
   invoice = await prisma.invoice.update({
     where: { id: invoice.id },
     data: { pdfPath },
@@ -105,8 +121,16 @@ async function updateInvoicePayment(req, res) {
   })
 
   // Re-render the PDF so it reflects the new payment status.
-  const client = await prisma.client.findUnique({ where: { id: invoice.clientId } })
-  const pdfPath = await generateInvoicePdf({ invoice, client, investigation: invoice.investigation })
+  const [client, organization] = await Promise.all([
+    prisma.client.findUnique({ where: { id: invoice.clientId } }),
+    loadOrganization(req.user.organizationId),
+  ])
+  const pdfPath = await generateInvoicePdf({
+    invoice,
+    client,
+    investigation: invoice.investigation,
+    organization,
+  })
   await prisma.invoice.update({ where: { id: invoice.id }, data: { pdfPath } })
 
   await writeAudit({
@@ -121,9 +145,27 @@ async function updateInvoicePayment(req, res) {
 }
 
 async function downloadInvoice(req, res) {
-  const invoice = await prisma.invoice.findUnique({ where: { id: req.params.id } })
+  const invoice = await prisma.invoice.findUnique({
+    where: { id: req.params.id },
+    include: {
+      client: true,
+      investigation: { include: { service: true } },
+    },
+  })
   if (!invoice) throw httpError(404, 'Invoice not found')
-  if (!invoice.pdfPath) throw httpError(404, 'Invoice PDF not generated')
+
+  // Always re-render so branding, UK dates, and payment status stay current.
+  const organization = await loadOrganization(req.user.organizationId)
+  const pdfPath = await generateInvoicePdf({
+    invoice,
+    client: invoice.client,
+    investigation: invoice.investigation,
+    organization,
+  })
+  if (pdfPath !== invoice.pdfPath) {
+    await prisma.invoice.update({ where: { id: invoice.id }, data: { pdfPath } })
+  }
+
   await writeAudit({
     userId: req.user.id,
     action: 'INVOICE_DOWNLOADED',
@@ -131,9 +173,71 @@ async function downloadInvoice(req, res) {
     entityId: invoice.id,
     req,
   })
-  return sendStoredFile(res, invoice.pdfPath, `${invoice.invoiceNumber}.pdf`, {
+  return sendStoredFile(res, pdfPath, `${invoice.invoiceNumber}.pdf`, {
     inline: String(req.query.inline || '') === '1',
   })
 }
 
-module.exports = { listInvoices, getInvoice, createInvoice, updateInvoicePayment, downloadInvoice }
+async function sendInvoice(req, res) {
+  const invoice = await prisma.invoice.findUnique({
+    where: { id: req.params.id },
+    include: {
+      client: true,
+      investigation: { include: { service: true } },
+    },
+  })
+  if (!invoice) throw httpError(404, 'Invoice not found')
+  const recipient = req.body?.recipient || invoice.client?.email
+  if (!recipient) throw httpError(400, 'Client email is required to send the invoice')
+
+  const organization = await loadOrganization(req.user.organizationId)
+  const pdfPath = await generateInvoicePdf({
+    invoice,
+    client: invoice.client,
+    investigation: invoice.investigation,
+    organization,
+  })
+  if (pdfPath !== invoice.pdfPath) {
+    await prisma.invoice.update({ where: { id: invoice.id }, data: { pdfPath } })
+  }
+
+  const abs = resolveUploadPath(pdfPath)
+  const attachments = [
+    {
+      filename: `${invoice.invoiceNumber}.pdf`,
+      content: fs.readFileSync(abs),
+      contentType: 'application/pdf',
+    },
+  ]
+  const { delivered } = await recordEmail({
+    direction: 'OUTBOUND',
+    subject: req.body?.subject || `Invoice ${invoice.invoiceNumber}`,
+    body:
+      req.body?.body ||
+      `Dear ${invoice.client?.fullName || 'client'},\n\nPlease find attached invoice ${invoice.invoiceNumber} for £${Number(invoice.amount).toFixed(2)}.\n\nKind regards`,
+    recipient,
+    clientId: invoice.clientId,
+    investigationId: invoice.investigationId,
+    templateKey: 'payment_confirmation',
+    attachments,
+  })
+
+  await writeAudit({
+    userId: req.user.id,
+    action: 'INVOICE_EMAILED',
+    entityType: 'Invoice',
+    entityId: invoice.id,
+    req,
+    metadata: { recipient, delivered, invoiceNumber: invoice.invoiceNumber },
+  })
+  res.json({ success: true, data: { delivered, pdfPath, recipient } })
+}
+
+module.exports = {
+  listInvoices,
+  getInvoice,
+  createInvoice,
+  updateInvoicePayment,
+  downloadInvoice,
+  sendInvoice,
+}

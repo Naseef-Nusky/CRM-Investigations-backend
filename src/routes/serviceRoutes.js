@@ -14,7 +14,8 @@ router.use(authenticate)
 
 router.get('/', authorize(...STAFF_ROLES, 'INVESTIGATOR'), validate(listServicesSchema), c.listServices)
 router.get('/:id', authorize(...STAFF_ROLES, 'INVESTIGATOR'), validate(idParamSchema), c.getService)
-router.post('/', authorize(...ADMIN_ROLES), validate(createServiceSchema), c.createService)
+// Staff can add a service while creating cases; full edit/remove stays with management.
+router.post('/', authorize(...STAFF_ROLES), validate(createServiceSchema), c.createService)
 router.patch('/:id', authorize(...ADMIN_ROLES), validate(updateServiceSchema), c.updateService)
 router.delete('/:id', authorize(...ADMIN_ROLES), validate(idParamSchema), c.deleteService)
 

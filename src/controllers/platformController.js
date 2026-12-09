@@ -11,6 +11,7 @@ const {
 } = require('../lib/http')
 const { writeAudit } = require('../lib/audit')
 const { DEFAULT_CHECKLIST } = require('../lib/checklist')
+const { deleteClientWithRelations } = require('../lib/deleteClient')
 const { hashPassword, validatePasswordStrength } = require('../lib/password')
 const { slugifyCompanyName } = require('../lib/tenant')
 const { provisionOrganizationDefaults } = require('../lib/provisionOrg')
@@ -52,9 +53,18 @@ const CASE_STATUSES = new Set([
   'CANCELLED',
 ])
 
-async function requireCompany(orgId) {
+function companyLookup(param) {
+  const key = String(param || '').trim()
+  if (!key) return { id: '__invalid__', isPlatform: false }
+  return {
+    isPlatform: false,
+    OR: [{ id: key }, { slug: key.toLowerCase() }],
+  }
+}
+
+async function requireCompany(orgParam) {
   const org = await basePrisma.organization.findFirst({
-    where: { id: orgId, isPlatform: false },
+    where: companyLookup(orgParam),
   })
   if (!org) throw httpError(404, 'Company not found')
   return org
@@ -262,7 +272,7 @@ async function listOrganizations(req, res, next) {
 async function getOrganization(req, res, next) {
   try {
     const org = await basePrisma.organization.findFirst({
-      where: { id: req.params.id, isPlatform: false },
+      where: companyLookup(req.params.id),
       include: {
         users: {
           orderBy: { createdAt: 'asc' },
@@ -444,7 +454,7 @@ async function createOrganization(req, res, next) {
 async function updateOrganization(req, res, next) {
   try {
     const org = await basePrisma.organization.findFirst({
-      where: { id: req.params.id, isPlatform: false },
+      where: companyLookup(req.params.id),
     })
     if (!org) throw httpError(404, 'Company not found')
 
@@ -521,7 +531,7 @@ async function setStatus(req, res, next) {
     if (!ORG_STATUSES.has(status)) throw httpError(400, 'Invalid status')
 
     const org = await basePrisma.organization.findFirst({
-      where: { id: req.params.id, isPlatform: false },
+      where: companyLookup(req.params.id),
     })
     if (!org) throw httpError(404, 'Company not found')
 
@@ -557,7 +567,7 @@ async function extendTrial(req, res, next) {
   try {
     const days = Math.min(365, Math.max(1, parseInt(req.body.days, 10) || 30))
     const org = await basePrisma.organization.findFirst({
-      where: { id: req.params.id, isPlatform: false },
+      where: companyLookup(req.params.id),
     })
     if (!org) throw httpError(404, 'Company not found')
 
@@ -595,11 +605,11 @@ async function extendTrial(req, res, next) {
 async function setUserActive(req, res, next) {
   try {
     const isActive = Boolean(req.body.isActive)
+    const org = await requireCompany(req.params.id)
     const user = await basePrisma.user.findFirst({
       where: {
         id: req.params.userId,
-        organizationId: req.params.id,
-        organization: { isPlatform: false },
+        organizationId: org.id,
       },
     })
     if (!user) throw httpError(404, 'User not found')
@@ -628,10 +638,94 @@ async function setUserActive(req, res, next) {
       entityId: user.id,
       req,
       organizationId: req.user.organizationId,
-      metadata: { targetOrganizationId: req.params.id, targetUserId: user.id, isActive },
+      metadata: { targetOrganizationId: org.id, targetUserId: user.id, isActive },
     })
 
     res.json({ success: true, data: { user: updated } })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function deleteOrganization(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const confirm = String(req.body?.confirm || req.query.confirm || '').trim()
+    if (confirm !== org.slug && confirm !== org.name) {
+      throw httpError(400, `Type the company slug "${org.slug}" to confirm deletion`)
+    }
+
+    await basePrisma.organization.delete({ where: { id: org.id } })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_ORG_DELETED',
+      entityType: 'Organization',
+      entityId: org.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { slug: org.slug, name: org.name },
+    })
+
+    res.json({ success: true, message: 'Company deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function deleteClient(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const client = await basePrisma.client.findFirst({
+      where: { id: req.params.clientId, organizationId: org.id },
+    })
+    if (!client) throw httpError(404, 'Client not found')
+
+    await basePrisma.$transaction((tx) =>
+      deleteClientWithRelations(tx, { clientId: client.id, organizationId: org.id })
+    )
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_CLIENT_DELETE',
+      entityType: 'Client',
+      entityId: client.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id, reference: client.reference, fullName: client.fullName },
+    })
+
+    res.json({ success: true, message: 'Client deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function deleteCase(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const investigation = await basePrisma.investigation.findFirst({
+      where: { id: req.params.caseId, organizationId: org.id },
+    })
+    if (!investigation) throw httpError(404, 'Case not found')
+
+    await basePrisma.investigation.delete({ where: { id: investigation.id } })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_CASE_DELETE',
+      entityType: 'Investigation',
+      entityId: investigation.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: {
+        targetOrganizationId: org.id,
+        reference: investigation.reference,
+        status: investigation.status,
+      },
+    })
+
+    res.json({ success: true, message: 'Case deleted' })
   } catch (err) {
     next(err)
   }
@@ -778,18 +872,38 @@ async function getCrm(req, res, next) {
   }
 }
 
+async function nextClientReference(organizationId, date = new Date()) {
+  const prefix = `CLT-${date.getFullYear()}-`
+  const latest = await basePrisma.client.findFirst({
+    where: { organizationId, reference: { startsWith: prefix } },
+    orderBy: { reference: 'desc' },
+    select: { reference: true },
+  })
+  const last = latest ? parseInt(latest.reference.slice(prefix.length), 10) : 0
+  const seq = (Number.isNaN(last) ? 0 : last) + 1
+  return `${prefix}${String(seq).padStart(4, '0')}`
+}
+
 async function createClient(req, res, next) {
   try {
     const org = await requireCompany(req.params.id)
     const data = clientFields(req.body, { requireName: true })
     const ownerId = await companyStaffUserId(org.id)
-    const client = await basePrisma.client.create({
-      data: {
-        organizationId: org.id,
-        ...data,
-        ownerId,
-      },
-    })
+    let client
+    for (let attempt = 0; attempt < 5 && !client; attempt += 1) {
+      try {
+        client = await basePrisma.client.create({
+          data: {
+            organizationId: org.id,
+            reference: await nextClientReference(org.id),
+            ...data,
+            ownerId,
+          },
+        })
+      } catch (err) {
+        if (err.code !== 'P2002' || attempt === 4) throw err
+      }
+    }
     await writeAudit({
       userId: req.user.id,
       action: 'PLATFORM_CLIENT_CREATE',
@@ -797,7 +911,7 @@ async function createClient(req, res, next) {
       entityId: client.id,
       req,
       organizationId: req.user.organizationId,
-      metadata: { targetOrganizationId: org.id },
+      metadata: { targetOrganizationId: org.id, reference: client.reference },
     })
     res.status(201).json({ success: true, data: { client } })
   } catch (err) {
@@ -1530,14 +1644,17 @@ module.exports = {
   getOrganization,
   createOrganization,
   updateOrganization,
+  deleteOrganization,
   setStatus,
   extendTrial,
   setUserActive,
   getCrm,
   createClient,
   updateClient,
+  deleteClient,
   createCase,
   updateCase,
+  deleteCase,
   createEnquiry,
   updateEnquiry,
   createQuotation,

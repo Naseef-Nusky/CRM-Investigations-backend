@@ -1,10 +1,19 @@
 const prisma = require('../lib/prisma')
+const basePrisma = prisma.basePrisma
 const { writeAudit } = require('../lib/audit')
 const { generateReportPdf } = require('../lib/pdf')
 const { recordEmail } = require('../lib/email')
 const { isInvestigator } = require('../lib/access')
 const { canTransition } = require('../lib/caseStatus')
-const { httpError, parsePagination, paginationMeta, sendStoredFile } = require('../lib/http')
+const fs = require('fs')
+const {
+  httpError,
+  parsePagination,
+  paginationMeta,
+  sendStoredFile,
+  resolveUploadPath,
+} = require('../lib/http')
+const { ADMIN_ROLES } = require('../middleware/auth')
 
 const OPEN_STATUSES = ['DRAFT', 'SUBMITTED', 'AMENDMENTS_REQUIRED']
 const REPORTABLE_CASE_STATUSES = ['ASSIGNED', 'IN_PROGRESS', 'AWAITING_REPORT', 'AMENDMENTS_REQUIRED']
@@ -146,6 +155,21 @@ async function submitReport(req, res) {
   }
 
   const resubmission = existing.status === 'AMENDMENTS_REQUIRED'
+  if (resubmission) {
+    // Keep an immutable snapshot of the previous version before overwriting.
+    await prisma.reportRevision.create({
+      data: {
+        reportId: existing.id,
+        version: existing.version,
+        content: existing.content,
+        managementComments: existing.managementComments,
+        pdfPath: existing.pdfPath,
+        status: existing.status,
+        submittedAt: existing.submittedAt,
+        approvedAt: existing.approvedAt,
+      },
+    })
+  }
   const report = await prisma.report.update({
     where: { id: existing.id },
     data: {
@@ -192,10 +216,14 @@ async function approveReport(req, res) {
   })
 
   const approvedAt = new Date()
+  const organization = await basePrisma.organization.findUnique({
+    where: { id: req.user.organizationId },
+  })
   const pdfPath = await generateReportPdf({
     report: { ...existing, approvedAt },
     investigation: full,
     client: full.client,
+    organization,
   })
   const report = await prisma.report.update({
     where: { id: existing.id },
@@ -242,15 +270,52 @@ async function sendBack(req, res, action) {
 const rejectReport = (req, res) => sendBack(req, res, 'REPORT_REJECTED')
 const requestAmendments = (req, res) => sendBack(req, res, 'REPORT_AMENDMENTS_REQUESTED')
 
-// Records delivery of the approved report to the client: report SENT, case REPORT_SENT.
+// Sends the approved report PDF to the client, then marks report SENT / case REPORT_SENT.
 async function markSent(req, res) {
   const existing = await loadReport(req, req.params.id)
   if (existing.status !== 'APPROVED') {
     throw httpError(409, `Only approved reports can be marked as sent (currently ${existing.status})`)
   }
+  if (!ADMIN_ROLES.includes(req.user.role) && req.user.role !== 'OFFICE_ADMIN') {
+    throw httpError(403, 'Only management or office admin can send the final report')
+  }
   const inv = await prisma.investigation.findUnique({
     where: { id: existing.investigationId },
     include: { client: true },
+  })
+
+  const recipient = req.body?.recipient || inv.client?.email
+  if (!recipient) throw httpError(400, 'Client email is required to send the report')
+
+  let attachments
+  if (existing.pdfPath) {
+    try {
+      const abs = resolveUploadPath(existing.pdfPath)
+      if (fs.existsSync(abs)) {
+        attachments = [
+          {
+            filename: `${inv.reference}-v${existing.version}.pdf`,
+            content: fs.readFileSync(abs),
+            contentType: 'application/pdf',
+          },
+        ]
+      }
+    } catch {
+      // Fall through — still send body if file missing
+    }
+  }
+
+  const emailResult = await recordEmail({
+    direction: 'OUTBOUND',
+    subject: `Investigation report - ${inv.reference}`,
+    body:
+      req.body?.notes ||
+      `Dear ${inv.client?.fullName || 'client'},\n\nPlease find attached the final report for case ${inv.reference}.\n\nKind regards`,
+    recipient,
+    clientId: inv.clientId,
+    investigationId: inv.id,
+    templateKey: 'final_report',
+    attachments,
   })
 
   const report = await prisma.report.update({
@@ -260,25 +325,47 @@ async function markSent(req, res) {
   })
   await setCaseStatus(req, existing.investigationId, existing.investigation.status, 'REPORT_SENT', 'Report sent to client')
 
-  const recipient = req.body?.recipient || inv.client.email
-  await recordEmail({
-    direction: 'OUTBOUND',
-    subject: `Investigation report - ${inv.reference}`,
-    body: req.body?.notes || `Final report v${report.version} issued for case ${inv.reference}.`,
-    recipient,
-    clientId: inv.clientId,
-    investigationId: inv.id,
-    templateKey: 'final_report',
+  // Snapshot the sent version for audit history.
+  await prisma.reportRevision.upsert({
+    where: { reportId_version: { reportId: report.id, version: report.version } },
+    create: {
+      reportId: report.id,
+      version: report.version,
+      content: existing.content,
+      managementComments: existing.managementComments,
+      pdfPath: existing.pdfPath,
+      status: 'SENT',
+      submittedAt: existing.submittedAt,
+      approvedAt: existing.approvedAt,
+    },
+    update: {
+      status: 'SENT',
+      pdfPath: existing.pdfPath,
+    },
   })
+
   await writeAudit({
     userId: req.user.id,
     action: 'REPORT_SENT',
     entityType: 'Report',
     entityId: report.id,
     req,
-    metadata: { version: report.version, recipient },
+    metadata: {
+      version: report.version,
+      recipient,
+      delivered: emailResult?.delivered || false,
+      attachedPdf: Boolean(attachments?.length),
+      sentBy: req.user.id,
+    },
   })
-  res.json({ success: true, data: { report } })
+  res.json({
+    success: true,
+    data: {
+      report,
+      delivered: emailResult?.delivered || false,
+      attachedPdf: Boolean(attachments?.length),
+    },
+  })
 }
 
 // Helper endpoint: close the case once the sent report has been delivered.
@@ -297,7 +384,31 @@ async function completeCase(req, res) {
 
 async function downloadReport(req, res) {
   const report = await loadReport(req, req.params.id)
-  if (!report.pdfPath) throw httpError(404, 'No PDF has been generated for this report yet')
+  if (!report.pdfPath && !['APPROVED', 'SENT'].includes(report.status)) {
+    throw httpError(404, 'No PDF has been generated for this report yet')
+  }
+
+  const full = await prisma.investigation.findUnique({
+    where: { id: report.investigationId },
+    include: {
+      client: true,
+      service: true,
+      assignedInvestigator: { select: { firstName: true, lastName: true } },
+    },
+  })
+  const organization = await basePrisma.organization.findUnique({
+    where: { id: req.user.organizationId },
+  })
+  const pdfPath = await generateReportPdf({
+    report,
+    investigation: full,
+    client: full?.client,
+    organization,
+  })
+  if (pdfPath !== report.pdfPath) {
+    await prisma.report.update({ where: { id: report.id }, data: { pdfPath } })
+  }
+
   await writeAudit({
     userId: req.user.id,
     action: 'REPORT_DOWNLOADED',
@@ -305,7 +416,7 @@ async function downloadReport(req, res) {
     entityId: report.id,
     req,
   })
-  return sendStoredFile(res, report.pdfPath, `${report.investigation.reference}-v${report.version}.pdf`, {
+  return sendStoredFile(res, pdfPath, `${report.investigation.reference}-v${report.version}.pdf`, {
     inline: String(req.query.inline || '') === '1',
   })
 }

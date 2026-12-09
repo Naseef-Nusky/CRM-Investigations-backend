@@ -208,6 +208,7 @@ model Client {
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   id                String   @id @default(cuid())
+  reference         String?
   fullName          String
   addressLine1      String?
   addressLine2      String?
@@ -233,6 +234,8 @@ model Client {
   documents         Document[]
   serviceDiscussions ServiceDiscussion[]
   reminders         Reminder[]
+
+  @@unique([organizationId, reference])
 }
 
 model Service {
@@ -492,6 +495,24 @@ model Report {
   sentAt          DateTime?
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
+  revisions       ReportRevision[]
+}
+
+model ReportRevision {
+  id              String   @id @default(cuid())
+  reportId        String
+  report          Report   @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  version         Int
+  content         String?
+  managementComments String?
+  pdfPath         String?
+  status          ReportStatus
+  submittedAt     DateTime?
+  approvedAt      DateTime?
+  createdAt       DateTime @default(now())
+
+  @@unique([reportId, version])
+  @@index([reportId])
 }
 
 model Reminder {

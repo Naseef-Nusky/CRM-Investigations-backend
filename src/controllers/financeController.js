@@ -1,6 +1,8 @@
 const prisma = require('../lib/prisma')
+const basePrisma = prisma.basePrisma
 const { writeAudit } = require('../lib/audit')
 const { toCsv, toDate } = require('../lib/http')
+const { fmtDateUK, fmtDateTimeUK, fmtMoney, labelStatus } = require('../lib/format')
 const {
   REVENUE_STATUSES,
   UNPAID_INVOICE_STATUSES,
@@ -115,49 +117,87 @@ async function getSummary(req, res) {
 async function exportCsv(req, res) {
   const type = req.query.type || 'payments'
   const { from, to } = dateRange(req.query)
+  const org = await basePrisma.organization.findUnique({
+    where: { id: req.user.organizationId },
+    select: { name: true, slug: true },
+  })
   let csv
+  let filename
 
   if (type === 'invoices') {
     const invoices = await prisma.invoice.findMany({
       where: { createdAt: { gte: from, lt: to } },
-      include: { client: { select: { fullName: true } }, investigation: { select: { reference: true } } },
+      include: {
+        client: { select: { reference: true, fullName: true, email: true } },
+        investigation: { select: { reference: true, service: { select: { name: true } } } },
+      },
       orderBy: { createdAt: 'asc' },
     })
     csv = toCsv(
-      ['Invoice Number', 'Date', 'Client', 'Case Reference', 'Amount', 'Payment Status', 'Payment Date'],
+      [
+        'Invoice Number',
+        'Invoice Date',
+        'Client ID',
+        'Client Name',
+        'Client Email',
+        'Case Reference',
+        'Service',
+        'Amount (GBP)',
+        'Payment Status',
+        'Payment Date',
+      ],
       invoices.map((i) => [
         i.invoiceNumber,
-        i.createdAt,
-        i.client.fullName,
-        i.investigation?.reference,
-        i.amount.toFixed(2),
-        i.paymentStatus,
-        i.paymentDate,
+        fmtDateUK(i.createdAt),
+        i.client?.reference || '',
+        i.client?.fullName || '',
+        i.client?.email || '',
+        i.investigation?.reference || '',
+        i.investigation?.service?.name || '',
+        fmtMoney(i.amount),
+        labelStatus(i.paymentStatus),
+        fmtDateUK(i.paymentDate),
       ])
     )
+    filename = `invoices-${fmtDateUK(new Date()).replace(/\//g, '-')}.csv`
   } else {
     const payments = await prisma.payment.findMany({
       where: { receivedAt: { gte: from, lt: to } },
       include: {
-        client: { select: { fullName: true } },
+        client: { select: { reference: true, fullName: true, email: true } },
         investigation: { select: { reference: true, service: { select: { name: true } } } },
       },
       orderBy: { receivedAt: 'asc' },
     })
     csv = toCsv(
-      ['Date', 'Client', 'Case Reference', 'Service', 'Amount', 'Status', 'Method', 'Terminal Reference', 'Notes'],
+      [
+        'Received At',
+        'Client ID',
+        'Client Name',
+        'Client Email',
+        'Case Reference',
+        'Service',
+        'Amount (GBP)',
+        'Status',
+        'Method',
+        'Terminal Reference',
+        'Notes',
+      ],
       payments.map((p) => [
-        p.receivedAt,
-        p.client.fullName,
-        p.investigation?.reference,
-        p.investigation?.service?.name,
-        p.amount.toFixed(2),
-        p.status,
-        p.method,
-        p.terminalReference,
-        p.notes,
+        fmtDateTimeUK(p.receivedAt),
+        p.client?.reference || '',
+        p.client?.fullName || '',
+        p.client?.email || '',
+        p.investigation?.reference || '',
+        p.investigation?.service?.name || '',
+        fmtMoney(p.amount),
+        labelStatus(p.status),
+        p.method || '',
+        p.terminalReference || '',
+        p.notes || '',
       ])
     )
+    filename = `payments-${fmtDateUK(new Date()).replace(/\//g, '-')}.csv`
   }
 
   await writeAudit({
@@ -165,10 +205,10 @@ async function exportCsv(req, res) {
     action: 'FINANCE_EXPORTED',
     entityType: 'Finance',
     req,
-    metadata: { type, from, to },
+    metadata: { type, from, to, organization: org?.slug },
   })
   res.setHeader('Content-Type', 'text/csv; charset=utf-8')
-  res.setHeader('Content-Disposition', `attachment; filename="${type}-${new Date().toISOString().slice(0, 10)}.csv"`)
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
   res.setHeader('Cache-Control', 'private, no-store')
   res.send(csv)
 }

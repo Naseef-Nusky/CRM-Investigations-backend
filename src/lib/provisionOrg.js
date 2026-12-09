@@ -84,10 +84,17 @@ const EMAIL_TEMPLATES = [
 ]
 
 const COGNITO_FORMS = [
-  { formKey: 'instruction_form', name: 'Instruction Form', formUrl: 'https://www.cognitoforms.com/example/InstructionForm' },
-  { formKey: 'confidentiality_agreement', name: 'Confidentiality Agreement', formUrl: 'https://www.cognitoforms.com/example/Confidentiality' },
-  { formKey: 'client_questionnaire', name: 'Client Questionnaire', formUrl: 'https://www.cognitoforms.com/example/Questionnaire' },
-  { formKey: 'id_verification', name: 'ID Verification', formUrl: 'https://www.cognitoforms.com/example/ID' },
+  { formKey: 'instruction_form', name: 'General client instruction form', formUrl: 'https://www.cognitoforms.com/example/InstructionForm' },
+  { formKey: 'confidentiality_agreement', name: 'Confidentiality agreement', formUrl: 'https://www.cognitoforms.com/example/Confidentiality' },
+  { formKey: 'missing_persons_questionnaire', name: 'Missing persons questionnaire', formUrl: 'https://www.cognitoforms.com/example/MissingPersons' },
+  { formKey: 'person_tracing_questionnaire', name: 'Person tracing questionnaire', formUrl: 'https://www.cognitoforms.com/example/PersonTracing' },
+  { formKey: 'company_tracing_questionnaire', name: 'Company tracing questionnaire', formUrl: 'https://www.cognitoforms.com/example/CompanyTracing' },
+  { formKey: 'company_director_tracing_questionnaire', name: 'Company director tracing questionnaire', formUrl: 'https://www.cognitoforms.com/example/DirectorTracing' },
+  { formKey: 'debtor_tracing_questionnaire', name: 'Debtor tracing questionnaire', formUrl: 'https://www.cognitoforms.com/example/DebtorTracing' },
+  { formKey: 'matrimonial_questionnaire', name: 'Matrimonial investigation questionnaire', formUrl: 'https://www.cognitoforms.com/example/Matrimonial' },
+  { formKey: 'fraud_questionnaire', name: 'Fraud investigation questionnaire', formUrl: 'https://www.cognitoforms.com/example/Fraud' },
+  { formKey: 'vehicle_tracking_questionnaire', name: 'Commercial vehicle tracking questionnaire', formUrl: 'https://www.cognitoforms.com/example/VehicleTracking' },
+  { formKey: 'surveillance_instruction', name: 'Surveillance instruction form', formUrl: 'https://www.cognitoforms.com/example/Surveillance' },
 ]
 
 async function provisionOrganizationDefaults(organizationId) {

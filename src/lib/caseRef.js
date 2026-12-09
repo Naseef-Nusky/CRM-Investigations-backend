@@ -25,4 +25,10 @@ async function nextInvoiceNumber(organizationId, date = new Date()) {
   return `${prefix}${String(seq).padStart(4, '0')}`
 }
 
-module.exports = { nextInvestigationReference, nextInvoiceNumber }
+async function nextClientReference(organizationId, date = new Date()) {
+  const prefix = `CLT-${date.getFullYear()}-`
+  const seq = await nextSequence('client', 'reference', prefix, organizationId)
+  return `${prefix}${String(seq).padStart(4, '0')}`
+}
+
+module.exports = { nextInvestigationReference, nextInvoiceNumber, nextClientReference }

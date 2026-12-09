@@ -50,5 +50,11 @@ router.post(
   validate(createUserSchema),
   authController.createUser
 )
+router.patch(
+  '/users/:id',
+  authenticate,
+  authorize('SUPER_ADMIN', 'MANAGEMENT'),
+  authController.setUserActive
+)
 
 module.exports = router

@@ -1,5 +1,6 @@
 const prisma = require('../lib/prisma')
 const { writeAudit } = require('../lib/audit')
+const { recordEmail, renderTemplateByKey, buildVariables } = require('../lib/email')
 const { httpError, parsePagination, paginationMeta, toDate } = require('../lib/http')
 
 const include = {
@@ -9,7 +10,7 @@ const include = {
       id: true,
       summary: true,
       status: true,
-      client: { select: { id: true, fullName: true } },
+      client: { select: { id: true, reference: true, fullName: true } },
     },
   },
 }
@@ -136,6 +137,74 @@ async function deleteQuotation(req, res) {
   res.json({ success: true, message: 'Quotation deleted' })
 }
 
+async function sendQuotation(req, res) {
+  const quotation = await prisma.quotation.findUnique({
+    where: { id: req.params.id },
+    include: {
+      service: true,
+      enquiry: { include: { client: true } },
+    },
+  })
+  if (!quotation) throw httpError(404, 'Quotation not found')
+  const client = quotation.enquiry?.client
+  const recipient = req.body?.recipient || client?.email
+  if (!recipient) throw httpError(400, 'Client email is required to send the quotation')
+
+  let subject = req.body?.subject
+  let body = req.body?.body
+  if (!subject || !body) {
+    try {
+      const { vars } = await buildVariables({
+        clientId: client?.id,
+        extra: {
+          clientName: client?.fullName || 'client',
+          serviceName: quotation.service?.name || 'investigation services',
+          amount: Number(quotation.amount).toFixed(2),
+        },
+      })
+      const rendered = await renderTemplateByKey('quotation', vars)
+      subject = subject || rendered.subject
+      body = body || rendered.body
+    } catch {
+      subject = subject || `Your quotation - ${quotation.service?.name || 'services'}`
+      body =
+        body ||
+        `Dear ${client?.fullName || 'client'},\n\nOur quotation for ${quotation.service?.name || 'services'} is £${Number(quotation.amount).toFixed(2)}.\n\n${quotation.details || ''}\n\nKind regards`
+    }
+  }
+
+  const { delivered } = await recordEmail({
+    direction: 'OUTBOUND',
+    subject,
+    body,
+    recipient,
+    clientId: client?.id || null,
+    templateKey: 'quotation',
+  })
+
+  if (quotation.followUpAt) {
+    await prisma.reminder.create({
+      data: {
+        organizationId: req.user.organizationId,
+        userId: req.user.id,
+        clientId: client?.id || null,
+        title: `Quotation follow-up · ${quotation.service?.name || 'quote'}`,
+        dueAt: quotation.followUpAt,
+      },
+    }).catch(() => {})
+  }
+
+  await writeAudit({
+    userId: req.user.id,
+    action: 'QUOTATION_EMAILED',
+    entityType: 'Quotation',
+    entityId: quotation.id,
+    req,
+    metadata: { recipient, delivered, amount: quotation.amount },
+  })
+  res.json({ success: true, data: { delivered, recipient } })
+}
+
 module.exports = {
   listQuotations,
   getQuotation,
@@ -143,4 +212,5 @@ module.exports = {
   updateQuotation,
   updateQuotationStatus,
   deleteQuotation,
+  sendQuotation,
 }

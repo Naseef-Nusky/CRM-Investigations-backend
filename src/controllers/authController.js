@@ -17,15 +17,59 @@ const { writeAudit } = require('../lib/audit')
 const { trialStatus, slugifyCompanyName } = require('../lib/tenant')
 const { provisionOrganizationDefaults } = require('../lib/provisionOrg')
 
+const IS_PROD = process.env.NODE_ENV === 'production'
+// Separate cookies so company CRM and platform admin can stay logged in together.
+const CRM_REFRESH_COOKIE = 'crmRefreshToken'
+const PLATFORM_REFRESH_COOKIE = 'platformRefreshToken'
+const LEGACY_REFRESH_COOKIE = 'refreshToken'
+
 const COOKIE_OPTS = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === 'production',
-  sameSite: 'lax',
+  secure: IS_PROD,
+  // Lax works for localhost (same-site, different ports). Production cross-site needs None+Secure.
+  sameSite: IS_PROD && process.env.COOKIE_SAMESITE === 'none' ? 'none' : 'lax',
   path: '/api/auth',
   maxAge: 7 * 24 * 60 * 60 * 1000,
 }
 
 const TRIAL_DAYS = Number(process.env.TRIAL_DAYS || 30)
+
+function isPlatformAdminUser(user) {
+  return user?.role === 'PLATFORM_ADMIN' && Boolean(user?.organization?.isPlatform)
+}
+
+function refreshCookieNameForUser(user) {
+  return isPlatformAdminUser(user) ? PLATFORM_REFRESH_COOKIE : CRM_REFRESH_COOKIE
+}
+
+function readRefreshToken(req) {
+  const scope = String(req.query?.scope || req.body?.scope || '').toLowerCase()
+  if (scope === 'platform') {
+    return req.cookies?.[PLATFORM_REFRESH_COOKIE] || req.cookies?.[LEGACY_REFRESH_COOKIE] || null
+  }
+  if (scope === 'crm') {
+    return req.cookies?.[CRM_REFRESH_COOKIE] || req.cookies?.[LEGACY_REFRESH_COOKIE] || null
+  }
+  return (
+    req.cookies?.[CRM_REFRESH_COOKIE] ||
+    req.cookies?.[PLATFORM_REFRESH_COOKIE] ||
+    req.cookies?.[LEGACY_REFRESH_COOKIE] ||
+    null
+  )
+}
+
+function setRefreshCookie(res, user, token) {
+  const name = refreshCookieNameForUser(user)
+  res.cookie(name, token, COOKIE_OPTS)
+  // Drop legacy shared cookie so apps stop overwriting each other.
+  res.clearCookie(LEGACY_REFRESH_COOKIE, { path: '/api/auth' })
+}
+
+function clearRefreshCookies(res) {
+  res.clearCookie(CRM_REFRESH_COOKIE, { path: '/api/auth' })
+  res.clearCookie(PLATFORM_REFRESH_COOKIE, { path: '/api/auth' })
+  res.clearCookie(LEGACY_REFRESH_COOKIE, { path: '/api/auth' })
+}
 
 function publicUser(user) {
   const organization = user.organization
@@ -83,9 +127,9 @@ async function loadUserWithOrg(where) {
   })
 }
 
-async function issueSession(res, user, req) {
-  const accessToken = signAccessToken(user)
-  const refreshToken = signRefreshToken(user)
+async function issueSession(res, user, req, extraClaims = {}) {
+  const accessToken = signAccessToken(user, extraClaims)
+  const refreshToken = signRefreshToken(user, extraClaims)
 
   await basePrisma.refreshToken.create({
     data: {
@@ -95,7 +139,7 @@ async function issueSession(res, user, req) {
     },
   })
 
-  res.cookie('refreshToken', refreshToken, COOKIE_OPTS)
+  setRefreshCookie(res, user, refreshToken)
 
   await writeAudit({
     userId: user.id,
@@ -107,7 +151,7 @@ async function issueSession(res, user, req) {
 
   return {
     accessToken,
-    user: publicUser(user),
+    user: publicUser({ ...user, ...extraClaims }),
   }
 }
 
@@ -272,7 +316,7 @@ async function login(req, res, next) {
 
 async function refresh(req, res, next) {
   try {
-    const token = req.cookies?.refreshToken
+    const token = readRefreshToken(req)
     if (!token) {
       return res.status(401).json({ success: false, message: 'Refresh token missing' })
     }
@@ -281,6 +325,7 @@ async function refresh(req, res, next) {
     try {
       payload = verifyRefreshToken(token)
     } catch {
+      clearRefreshCookies(res)
       return res.status(401).json({ success: false, message: 'Invalid refresh token' })
     }
 
@@ -289,15 +334,17 @@ async function refresh(req, res, next) {
     })
 
     if (!stored || stored.revokedAt || stored.expiresAt < new Date()) {
+      clearRefreshCookies(res)
       return res.status(401).json({ success: false, message: 'Refresh token revoked or expired' })
     }
 
     const user = await loadUserWithOrg({ id: payload.sub })
     if (!user || !user.isActive) {
+      clearRefreshCookies(res)
       return res.status(401).json({ success: false, message: 'User not found' })
     }
 
-    const isPlatformAdmin = user.role === 'PLATFORM_ADMIN' && user.organization?.isPlatform
+    const isPlatformAdmin = isPlatformAdminUser(user)
     const platformSupport = Boolean(payload.platformSupport)
     if (!isPlatformAdmin && !platformSupport) {
       const trial = trialStatus(user.organization)
@@ -325,7 +372,7 @@ async function refresh(req, res, next) {
       },
     })
 
-    res.cookie('refreshToken', newRefresh, COOKIE_OPTS)
+    setRefreshCookie(res, user, newRefresh)
 
     res.json({
       success: true,
@@ -345,14 +392,14 @@ async function refresh(req, res, next) {
 
 async function logout(req, res, next) {
   try {
-    const token = req.cookies?.refreshToken
+    const token = readRefreshToken(req)
     if (token) {
       await basePrisma.refreshToken.updateMany({
         where: { tokenHash: hashToken(token), revokedAt: null },
         data: { revokedAt: new Date() },
       })
     }
-    res.clearCookie('refreshToken', { path: '/api/auth' })
+    clearRefreshCookies(res)
     if (req.user) {
       await writeAudit({ userId: req.user.id, action: 'LOGOUT', req })
     }
@@ -436,6 +483,57 @@ async function listUsers(req, res, next) {
   }
 }
 
+async function setUserActive(req, res, next) {
+  try {
+    const isActive = Boolean(req.body.isActive)
+    const user = await prisma.user.findFirst({
+      where: { id: req.params.id },
+    })
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' })
+    }
+    if (user.id === req.user.id) {
+      return res.status(400).json({ success: false, message: 'You cannot deactivate your own account' })
+    }
+    if (user.role === 'PLATFORM_ADMIN') {
+      return res.status(400).json({ success: false, message: 'Cannot change platform admins here' })
+    }
+    if (user.role === 'SUPER_ADMIN' && req.user.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({ success: false, message: 'Only a super admin can change another super admin' })
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: { isActive },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+        phone: true,
+        isActive: true,
+        lastLoginAt: true,
+        createdAt: true,
+        organizationId: true,
+      },
+    })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: isActive ? 'USER_ACTIVATED' : 'USER_DEACTIVATED',
+      entityType: 'User',
+      entityId: user.id,
+      req,
+      metadata: { email: user.email, isActive },
+    })
+
+    res.json({ success: true, data: { user: updated } })
+  } catch (err) {
+    next(err)
+  }
+}
+
 module.exports = {
   signup,
   login,
@@ -444,5 +542,6 @@ module.exports = {
   me,
   createUser,
   listUsers,
+  setUserActive,
   publicUser,
 }

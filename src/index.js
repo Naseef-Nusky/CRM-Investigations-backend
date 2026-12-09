@@ -127,6 +127,13 @@ async function start() {
     console.log(`Server running on http://localhost:${PORT}`)
     if (!dbOk) {
       console.error('Warning: API started but database is not reachable')
+    } else {
+      try {
+        const { startReminderWorker } = require('./lib/reminderWorker')
+        startReminderWorker()
+      } catch (err) {
+        console.error('Reminder worker failed to start:', err.message)
+      }
     }
   })
 }

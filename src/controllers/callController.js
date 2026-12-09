@@ -30,7 +30,7 @@ async function listCalls(req, res, next) {
         where,
         include: {
           handler: { select: { id: true, firstName: true, lastName: true } },
-          client: { select: { id: true, fullName: true, telephone: true } },
+          client: { select: { id: true, reference: true, fullName: true, telephone: true } },
           investigation: { select: { id: true, reference: true } },
         },
         orderBy: { contactedAt: 'desc' },
@@ -100,7 +100,7 @@ async function createCall(req, res, next) {
       data,
       include: {
         handler: { select: { id: true, firstName: true, lastName: true } },
-        client: { select: { id: true, fullName: true } },
+        client: { select: { id: true, reference: true, fullName: true } },
       },
     })
 
@@ -136,7 +136,7 @@ async function updateCall(req, res, next) {
       data,
       include: {
         handler: { select: { id: true, firstName: true, lastName: true } },
-        client: { select: { id: true, fullName: true } },
+        client: { select: { id: true, reference: true, fullName: true } },
       },
     })
 

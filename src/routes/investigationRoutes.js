@@ -29,6 +29,7 @@ router.get('/', staffOrInvestigator, validate(listInvestigationsSchema), c.listI
 router.get('/:id', staffOrInvestigator, validate(idParamSchema), c.getInvestigation)
 router.post('/', authorize(...STAFF_ROLES), validate(createInvestigationSchema), c.createInvestigation)
 router.patch('/:id', authorize(...STAFF_ROLES), validate(updateInvestigationSchema), c.updateInvestigation)
+router.delete('/:id', authorize(...ADMIN_ROLES), validate(idParamSchema), c.deleteInvestigation)
 router.patch('/:id/status', staffOrInvestigator, validate(updateStatusSchema), c.updateStatus)
 router.post('/:id/ready', authorize(...STAFF_ROLES), validate(readySchema), c.markReady)
 router.post('/:id/allocate', authorize(...ADMIN_ROLES), validate(allocateSchema), c.allocateInvestigator)

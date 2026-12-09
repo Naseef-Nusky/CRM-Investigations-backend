@@ -1,5 +1,8 @@
 const prisma = require('../lib/prisma')
 const { writeAudit } = require('../lib/audit')
+const { nextClientReference } = require('../lib/caseRef')
+const { loadClientForUser } = require('../lib/clientAccess')
+const { deleteClientWithRelations } = require('../lib/deleteClient')
 
 function normalizeEmail(email) {
   if (!email || email === '') return null
@@ -26,6 +29,7 @@ async function findDuplicates({ fullName, email, telephone, excludeId }) {
     },
     select: {
       id: true,
+      reference: true,
       fullName: true,
       email: true,
       telephone: true,
@@ -43,6 +47,7 @@ async function listClients(req, res, next) {
     const where = q
       ? {
           OR: [
+            { reference: { contains: q } },
             { fullName: { contains: q } },
             { email: { contains: q } },
             { telephone: { contains: q } },
@@ -83,8 +88,9 @@ async function listClients(req, res, next) {
 
 async function getClient(req, res, next) {
   try {
+    const scoped = await loadClientForUser(req, req.params.id, { select: { id: true } })
     const client = await prisma.client.findUnique({
-      where: { id: req.params.id },
+      where: { id: scoped.id },
       include: {
         owner: {
           select: { id: true, firstName: true, lastName: true, email: true },
@@ -136,29 +142,37 @@ async function createClient(req, res, next) {
       })
     }
 
-    const client = await prisma.client.create({
-      data: {
-        fullName: req.body.fullName.trim(),
-        addressLine1: req.body.addressLine1 || null,
-        addressLine2: req.body.addressLine2 || null,
-        city: req.body.city || null,
-        postcode: req.body.postcode || null,
-        country: req.body.country || 'United Kingdom',
-        telephone: req.body.telephone || null,
-        email,
-        enquirySource: req.body.enquirySource || null,
-        notes: req.body.notes || null,
-        ownerId: req.body.ownerId || req.user.id,
-        initialContactAt: req.body.initialContactAt
-          ? new Date(req.body.initialContactAt)
-          : new Date(),
-      },
-      include: {
-        owner: {
-          select: { id: true, firstName: true, lastName: true },
-        },
-      },
-    })
+    let client
+    for (let attempt = 0; attempt < 5 && !client; attempt += 1) {
+      try {
+        client = await prisma.client.create({
+          data: {
+            reference: await nextClientReference(req.user.organizationId),
+            fullName: req.body.fullName.trim(),
+            addressLine1: req.body.addressLine1 || null,
+            addressLine2: req.body.addressLine2 || null,
+            city: req.body.city || null,
+            postcode: req.body.postcode || null,
+            country: req.body.country || 'United Kingdom',
+            telephone: req.body.telephone || null,
+            email,
+            enquirySource: req.body.enquirySource || null,
+            notes: req.body.notes || null,
+            ownerId: req.body.ownerId || req.user.id,
+            initialContactAt: req.body.initialContactAt
+              ? new Date(req.body.initialContactAt)
+              : new Date(),
+          },
+          include: {
+            owner: {
+              select: { id: true, firstName: true, lastName: true },
+            },
+          },
+        })
+      } catch (err) {
+        if (err.code !== 'P2002' || attempt === 4) throw err
+      }
+    }
 
     await writeAudit({
       userId: req.user.id,
@@ -166,6 +180,7 @@ async function createClient(req, res, next) {
       entityType: 'Client',
       entityId: client.id,
       req,
+      metadata: { reference: client.reference },
     })
 
     res.status(201).json({
@@ -179,10 +194,7 @@ async function createClient(req, res, next) {
 
 async function updateClient(req, res, next) {
   try {
-    const existing = await prisma.client.findUnique({ where: { id: req.params.id } })
-    if (!existing) {
-      return res.status(404).json({ success: false, message: 'Client not found' })
-    }
+    const existing = await loadClientForUser(req, req.params.id)
 
     const email =
       req.body.email !== undefined ? normalizeEmail(req.body.email) : undefined
@@ -204,11 +216,13 @@ async function updateClient(req, res, next) {
     }
 
     const data = { ...req.body }
+    delete data.reference
+    delete data.id
     if (email !== undefined) data.email = email
     if (data.initialContactAt) data.initialContactAt = new Date(data.initialContactAt)
 
     const client = await prisma.client.update({
-      where: { id: req.params.id },
+      where: { id: existing.id },
       data,
       include: {
         owner: {
@@ -223,6 +237,7 @@ async function updateClient(req, res, next) {
       entityType: 'Client',
       entityId: client.id,
       req,
+      metadata: { reference: client.reference },
     })
 
     res.json({ success: true, data: { client } })
@@ -245,10 +260,38 @@ async function checkDuplicates(req, res, next) {
   }
 }
 
+async function deleteClient(req, res, next) {
+  try {
+    const existing = await loadClientForUser(req, req.params.id)
+    const caseCount = await prisma.investigation.count({ where: { clientId: existing.id } })
+
+    await prisma.$transaction((tx) =>
+      deleteClientWithRelations(tx, {
+        clientId: existing.id,
+        organizationId: req.user.organizationId,
+      })
+    )
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'CLIENT_DELETED',
+      entityType: 'Client',
+      entityId: existing.id,
+      req,
+      metadata: { reference: existing.reference, fullName: existing.fullName, caseCount },
+    })
+
+    res.json({ success: true, message: 'Client deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
 module.exports = {
   listClients,
   getClient,
   createClient,
   updateClient,
+  deleteClient,
   checkDuplicates,
 }

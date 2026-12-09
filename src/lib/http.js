@@ -67,19 +67,25 @@ function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true })
 }
 
+const { fmtDateUK, fmtDateTimeUK } = require('./format')
+
 // Neutralise spreadsheet formula injection in CSV exports.
 function csvCell(value) {
   if (value === null || value === undefined) return ''
-  let s = value instanceof Date ? value.toISOString() : String(value)
+  let s
+  if (value instanceof Date) s = fmtDateTimeUK(value)
+  else s = String(value)
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`
   if (/[",\n\r]/.test(s)) s = `"${s.replace(/"/g, '""')}"`
   return s
 }
 
-function toCsv(headers, rows) {
+function toCsv(headers, rows, { excelBom = true } = {}) {
   const lines = [headers.map(csvCell).join(',')]
   for (const row of rows) lines.push(row.map(csvCell).join(','))
-  return lines.join('\n')
+  const body = lines.join('\r\n')
+  // UTF-8 BOM helps Excel open UK/special characters correctly.
+  return excelBom ? `\uFEFF${body}` : body
 }
 
 module.exports = {

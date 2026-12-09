@@ -159,7 +159,11 @@ async function sendForms(req, res) {
 
 function secretMatches(provided) {
   const expected = process.env.COGNITO_WEBHOOK_SECRET
-  if (!expected) return true // secret is optional
+  const requireSecret = process.env.NODE_ENV === 'production' || process.env.COGNITO_REQUIRE_SECRET === '1'
+  if (!expected) {
+    // In production the webhook secret must be configured.
+    return !requireSecret
+  }
   if (!provided) return false
   const a = Buffer.from(String(provided))
   const b = Buffer.from(expected)
@@ -297,6 +301,34 @@ async function webhook(req, res) {
       checklistItemId: checklistItem?.id,
     },
   })
+
+  // Notify office/management staff that paperwork arrived.
+  try {
+    const staff = await prismaMod.basePrisma.user.findMany({
+      where: {
+        organizationId: investigation.organizationId,
+        isActive: true,
+        role: { in: ['SUPER_ADMIN', 'MANAGEMENT', 'OFFICE_ADMIN'] },
+      },
+      select: { id: true },
+    })
+    await Promise.all(
+      staff.map((u) =>
+        prismaMod.basePrisma.notification.create({
+          data: {
+            userId: u.id,
+            title: `Cognito form received · ${investigation.reference}`,
+            body: `${formName} submitted for case ${investigation.reference}.`,
+            type: 'COGNITO_SUBMISSION',
+            investigationId: investigation.id,
+          },
+        })
+      )
+    )
+  } catch (err) {
+    console.error('Cognito staff notify failed:', err.message)
+  }
+
   res.status(201).json({
     success: true,
     matched: true,
