@@ -534,6 +534,54 @@ async function setUserActive(req, res, next) {
   }
 }
 
+async function deleteUser(req, res, next) {
+  try {
+    const user = await prisma.user.findFirst({
+      where: { id: req.params.id },
+    })
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' })
+    }
+    if (user.id === req.user.id) {
+      return res.status(400).json({ success: false, message: 'You cannot delete your own account' })
+    }
+    if (user.role === 'PLATFORM_ADMIN') {
+      return res.status(400).json({ success: false, message: 'Cannot delete platform admins here' })
+    }
+    if (user.role === 'SUPER_ADMIN' && req.user.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({ success: false, message: 'Only a super admin can delete another super admin' })
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.client.updateMany({ where: { ownerId: user.id }, data: { ownerId: null } })
+      await tx.investigation.updateMany({
+        where: { assignedInvestigatorId: user.id },
+        data: { assignedInvestigatorId: null },
+      })
+      await tx.enquiry.updateMany({ where: { handlerId: user.id }, data: { handlerId: null } })
+      await tx.payment.updateMany({ where: { recordedById: user.id }, data: { recordedById: null } })
+      await tx.progressNote.updateMany({ where: { authorId: user.id }, data: { authorId: null } })
+      await tx.auditLog.updateMany({ where: { userId: user.id }, data: { userId: null } })
+      // Call logs require a handler — reassign to the acting admin.
+      await tx.callLog.updateMany({ where: { handlerId: user.id }, data: { handlerId: req.user.id } })
+      await tx.user.delete({ where: { id: user.id } })
+    })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'USER_DELETED',
+      entityType: 'User',
+      entityId: user.id,
+      req,
+      metadata: { email: user.email, role: user.role },
+    })
+
+    res.json({ success: true, message: 'User deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
 module.exports = {
   signup,
   login,
@@ -543,5 +591,6 @@ module.exports = {
   createUser,
   listUsers,
   setUserActive,
+  deleteUser,
   publicUser,
 }

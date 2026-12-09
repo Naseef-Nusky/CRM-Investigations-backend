@@ -56,5 +56,11 @@ router.patch(
   authorize('SUPER_ADMIN', 'MANAGEMENT'),
   authController.setUserActive
 )
+router.delete(
+  '/users/:id',
+  authenticate,
+  authorize('SUPER_ADMIN'),
+  authController.deleteUser
+)
 
 module.exports = router

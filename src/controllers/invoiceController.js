@@ -233,11 +233,30 @@ async function sendInvoice(req, res) {
   res.json({ success: true, data: { delivered, pdfPath, recipient } })
 }
 
+async function deleteInvoice(req, res) {
+  const existing = await prisma.invoice.findUnique({ where: { id: req.params.id } })
+  if (!existing) throw httpError(404, 'Invoice not found')
+
+  await prisma.invoice.delete({ where: { id: existing.id } })
+
+  await writeAudit({
+    userId: req.user.id,
+    action: 'INVOICE_DELETED',
+    entityType: 'Invoice',
+    entityId: existing.id,
+    req,
+    metadata: { invoiceNumber: existing.invoiceNumber, amount: existing.amount },
+  })
+
+  res.json({ success: true, message: 'Invoice deleted' })
+}
+
 module.exports = {
   listInvoices,
   getInvoice,
   createInvoice,
   updateInvoicePayment,
+  deleteInvoice,
   downloadInvoice,
   sendInvoice,
 }

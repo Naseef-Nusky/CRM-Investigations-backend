@@ -731,6 +731,146 @@ async function deleteCase(req, res, next) {
   }
 }
 
+async function createUser(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const strengthError = validatePasswordStrength(req.body.password)
+    if (strengthError) throw httpError(400, strengthError)
+
+    const email = String(req.body.email || '').trim().toLowerCase()
+    const firstName = String(req.body.firstName || '').trim()
+    const lastName = String(req.body.lastName || '').trim()
+    const role = String(req.body.role || 'OFFICE_ADMIN').toUpperCase()
+    const allowed = new Set(['SUPER_ADMIN', 'MANAGEMENT', 'OFFICE_ADMIN', 'ACCOUNTS', 'INVESTIGATOR'])
+    if (!email || !firstName || !lastName) throw httpError(400, 'Name and email are required')
+    if (!allowed.has(role)) throw httpError(400, 'Invalid role')
+
+    const existing = await basePrisma.user.findUnique({ where: { email } })
+    if (existing) throw httpError(409, 'Email already registered')
+
+    const passwordHash = await hashPassword(req.body.password)
+    const user = await basePrisma.user.create({
+      data: {
+        organizationId: org.id,
+        email,
+        passwordHash,
+        firstName,
+        lastName,
+        phone: req.body.phone || null,
+        role,
+      },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+        isActive: true,
+        phone: true,
+        createdAt: true,
+        lastLoginAt: true,
+      },
+    })
+
+    if (role === 'INVESTIGATOR') {
+      await basePrisma.investigatorProfile.create({ data: { userId: user.id } })
+    }
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_USER_CREATE',
+      entityType: 'User',
+      entityId: user.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id, email, role },
+    })
+
+    res.status(201).json({ success: true, data: { user } })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function deleteUser(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const user = await basePrisma.user.findFirst({
+      where: { id: req.params.userId, organizationId: org.id },
+    })
+    if (!user) throw httpError(404, 'User not found')
+    if (user.role === 'PLATFORM_ADMIN') throw httpError(400, 'Cannot delete platform admins here')
+
+    const fallbackHandler =
+      (await companyStaffUserId(org.id)) ||
+      (
+        await basePrisma.user.findFirst({
+          where: { organizationId: org.id, id: { not: user.id }, isActive: true },
+          select: { id: true },
+        })
+      )?.id
+
+    await basePrisma.$transaction(async (tx) => {
+      await tx.client.updateMany({ where: { ownerId: user.id }, data: { ownerId: null } })
+      await tx.investigation.updateMany({
+        where: { assignedInvestigatorId: user.id },
+        data: { assignedInvestigatorId: null },
+      })
+      await tx.enquiry.updateMany({ where: { handlerId: user.id }, data: { handlerId: null } })
+      await tx.payment.updateMany({ where: { recordedById: user.id }, data: { recordedById: null } })
+      await tx.progressNote.updateMany({ where: { authorId: user.id }, data: { authorId: null } })
+      await tx.auditLog.updateMany({ where: { userId: user.id }, data: { userId: null } })
+      if (fallbackHandler) {
+        await tx.callLog.updateMany({ where: { handlerId: user.id }, data: { handlerId: fallbackHandler } })
+      } else {
+        const calls = await tx.callLog.count({ where: { handlerId: user.id } })
+        if (calls) throw httpError(409, 'Cannot delete the last staff user with call history')
+      }
+      await tx.user.delete({ where: { id: user.id } })
+    })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_USER_DELETE',
+      entityType: 'User',
+      entityId: user.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id, email: user.email, role: user.role },
+    })
+
+    res.json({ success: true, message: 'User deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function deletePayment(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const payment = await basePrisma.payment.findFirst({
+      where: { id: req.params.paymentId, organizationId: org.id },
+    })
+    if (!payment) throw httpError(404, 'Payment not found')
+
+    await basePrisma.payment.delete({ where: { id: payment.id } })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_PAYMENT_DELETE',
+      entityType: 'Payment',
+      entityId: payment.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id, amount: payment.amount, status: payment.status },
+    })
+
+    res.json({ success: true, message: 'Payment deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
 async function getCrm(req, res, next) {
   try {
     const org = await requireCompany(req.params.id)
@@ -1648,6 +1788,8 @@ module.exports = {
   setStatus,
   extendTrial,
   setUserActive,
+  createUser,
+  deleteUser,
   getCrm,
   createClient,
   updateClient,
@@ -1661,6 +1803,7 @@ module.exports = {
   updateQuotation,
   createPayment,
   updatePayment,
+  deletePayment,
   createCall,
   uploadDocument,
   uploadEvidence,

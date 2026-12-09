@@ -15,7 +15,9 @@ router.patch('/organizations/:id', platformController.updateOrganization)
 router.delete('/organizations/:id', platformController.deleteOrganization)
 router.post('/organizations/:id/status', platformController.setStatus)
 router.post('/organizations/:id/extend-trial', platformController.extendTrial)
+router.post('/organizations/:id/users', platformController.createUser)
 router.patch('/organizations/:id/users/:userId', platformController.setUserActive)
+router.delete('/organizations/:id/users/:userId', platformController.deleteUser)
 
 router.get('/organizations/:id/crm', platformController.getCrm)
 router.post('/organizations/:id/crm/clients', platformController.createClient)
@@ -30,6 +32,7 @@ router.post('/organizations/:id/crm/quotations', platformController.createQuotat
 router.patch('/organizations/:id/crm/quotations/:quotationId', platformController.updateQuotation)
 router.post('/organizations/:id/crm/payments', platformController.createPayment)
 router.patch('/organizations/:id/crm/payments/:paymentId', platformController.updatePayment)
+router.delete('/organizations/:id/crm/payments/:paymentId', platformController.deletePayment)
 router.post('/organizations/:id/crm/calls', platformController.createCall)
 router.post(
   '/organizations/:id/crm/documents',
