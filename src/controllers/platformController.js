@@ -1351,6 +1351,39 @@ async function updateEnquiry(req, res, next) {
   }
 }
 
+async function deleteEnquiry(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const enquiry = await basePrisma.enquiry.findFirst({
+      where: { id: req.params.enquiryId, organizationId: org.id },
+    })
+    if (!enquiry) throw httpError(404, 'Enquiry not found')
+
+    await basePrisma.$transaction(async (tx) => {
+      await tx.quotation.deleteMany({ where: { enquiryId: enquiry.id } })
+      await tx.serviceDiscussion.updateMany({
+        where: { enquiryId: enquiry.id },
+        data: { enquiryId: null },
+      })
+      await tx.enquiry.delete({ where: { id: enquiry.id } })
+    })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_ENQUIRY_DELETE',
+      entityType: 'Enquiry',
+      entityId: enquiry.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id, clientId: enquiry.clientId },
+    })
+
+    res.json({ success: true, message: 'Enquiry deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
 async function createQuotation(req, res, next) {
   try {
     const org = await requireCompany(req.params.id)
@@ -1455,6 +1488,32 @@ async function updateQuotation(req, res, next) {
       success: true,
       data: { quotation: { ...updated, client: updated.enquiry?.client || null } },
     })
+  } catch (err) {
+    next(err)
+  }
+}
+
+async function deleteQuotation(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const quotation = await basePrisma.quotation.findFirst({
+      where: { id: req.params.quotationId, organizationId: org.id },
+    })
+    if (!quotation) throw httpError(404, 'Quotation not found')
+
+    await basePrisma.quotation.delete({ where: { id: quotation.id } })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_QUOTATION_DELETE',
+      entityType: 'Quotation',
+      entityId: quotation.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id, amount: quotation.amount },
+    })
+
+    res.json({ success: true, message: 'Quotation deleted' })
   } catch (err) {
     next(err)
   }
@@ -1631,6 +1690,32 @@ async function createCall(req, res, next) {
   }
 }
 
+async function deleteCall(req, res, next) {
+  try {
+    const org = await requireCompany(req.params.id)
+    const call = await basePrisma.callLog.findFirst({
+      where: { id: req.params.callId, organizationId: org.id },
+    })
+    if (!call) throw httpError(404, 'Call not found')
+
+    await basePrisma.callLog.delete({ where: { id: call.id } })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'PLATFORM_CALL_DELETE',
+      entityType: 'CallLog',
+      entityId: call.id,
+      req,
+      organizationId: req.user.organizationId,
+      metadata: { targetOrganizationId: org.id, outcome: call.outcome },
+    })
+
+    res.json({ success: true, message: 'Call deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
 async function uploadDocument(req, res, next) {
   try {
     const org = await requireCompany(req.params.id)
@@ -1799,12 +1884,15 @@ module.exports = {
   deleteCase,
   createEnquiry,
   updateEnquiry,
+  deleteEnquiry,
   createQuotation,
   updateQuotation,
+  deleteQuotation,
   createPayment,
   updatePayment,
   deletePayment,
   createCall,
+  deleteCall,
   uploadDocument,
   uploadEvidence,
   downloadDocument,

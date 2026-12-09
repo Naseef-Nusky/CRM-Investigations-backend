@@ -7,7 +7,7 @@ const {
   listCallsSchema,
 } = require('../validators/callValidators')
 const { idParamSchema } = require('../validators/clientValidators')
-const { authenticate, authorize, STAFF_ROLES } = require('../middleware/auth')
+const { authenticate, authorize, STAFF_ROLES, ADMIN_ROLES } = require('../middleware/auth')
 
 const router = express.Router()
 
@@ -17,5 +17,6 @@ router.get('/', validate(listCallsSchema), callController.listCalls)
 router.get('/:id', validate(idParamSchema), callController.getCall)
 router.post('/', validate(createCallSchema), callController.createCall)
 router.patch('/:id', validate(updateCallSchema), callController.updateCall)
+router.delete('/:id', authorize(...ADMIN_ROLES), validate(idParamSchema), callController.deleteCall)
 
 module.exports = router

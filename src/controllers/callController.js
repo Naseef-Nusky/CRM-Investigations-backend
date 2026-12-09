@@ -154,4 +154,32 @@ async function updateCall(req, res, next) {
   }
 }
 
-module.exports = { listCalls, getCall, createCall, updateCall }
+async function deleteCall(req, res, next) {
+  try {
+    const existing = await prisma.callLog.findUnique({ where: { id: req.params.id } })
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Call not found' })
+    }
+
+    await prisma.callLog.delete({ where: { id: existing.id } })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'CALL_DELETED',
+      entityType: 'CallLog',
+      entityId: existing.id,
+      req,
+      metadata: {
+        outcome: existing.outcome,
+        clientId: existing.clientId,
+        telephone: existing.telephone,
+      },
+    })
+
+    res.json({ success: true, message: 'Call deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
+module.exports = { listCalls, getCall, createCall, updateCall, deleteCall }

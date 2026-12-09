@@ -191,6 +191,9 @@ async function getDashboard(req, res, next) {
         recentCalls,
         recentClients,
         callbacks,
+        unreadNotifications: await prisma.notification.count({
+          where: { userId: req.user.id, readAt: null },
+        }),
       },
     })
   } catch (err) {

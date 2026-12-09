@@ -28,12 +28,15 @@ router.patch('/organizations/:id/crm/cases/:caseId', platformController.updateCa
 router.delete('/organizations/:id/crm/cases/:caseId', platformController.deleteCase)
 router.post('/organizations/:id/crm/enquiries', platformController.createEnquiry)
 router.patch('/organizations/:id/crm/enquiries/:enquiryId', platformController.updateEnquiry)
+router.delete('/organizations/:id/crm/enquiries/:enquiryId', platformController.deleteEnquiry)
 router.post('/organizations/:id/crm/quotations', platformController.createQuotation)
 router.patch('/organizations/:id/crm/quotations/:quotationId', platformController.updateQuotation)
+router.delete('/organizations/:id/crm/quotations/:quotationId', platformController.deleteQuotation)
 router.post('/organizations/:id/crm/payments', platformController.createPayment)
 router.patch('/organizations/:id/crm/payments/:paymentId', platformController.updatePayment)
 router.delete('/organizations/:id/crm/payments/:paymentId', platformController.deletePayment)
 router.post('/organizations/:id/crm/calls', platformController.createCall)
+router.delete('/organizations/:id/crm/calls/:callId', platformController.deleteCall)
 router.post(
   '/organizations/:id/crm/documents',
   documentUpload.single('file'),

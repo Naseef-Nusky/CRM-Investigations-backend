@@ -130,4 +130,35 @@ async function updateEnquiry(req, res, next) {
   }
 }
 
-module.exports = { listEnquiries, getEnquiry, createEnquiry, updateEnquiry }
+async function deleteEnquiry(req, res, next) {
+  try {
+    const existing = await prisma.enquiry.findUnique({ where: { id: req.params.id } })
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Enquiry not found' })
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.quotation.deleteMany({ where: { enquiryId: existing.id } })
+      await tx.serviceDiscussion.updateMany({
+        where: { enquiryId: existing.id },
+        data: { enquiryId: null },
+      })
+      await tx.enquiry.delete({ where: { id: existing.id } })
+    })
+
+    await writeAudit({
+      userId: req.user.id,
+      action: 'ENQUIRY_DELETED',
+      entityType: 'Enquiry',
+      entityId: existing.id,
+      req,
+      metadata: { clientId: existing.clientId, summary: existing.summary },
+    })
+
+    res.json({ success: true, message: 'Enquiry deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
+module.exports = { listEnquiries, getEnquiry, createEnquiry, updateEnquiry, deleteEnquiry }
